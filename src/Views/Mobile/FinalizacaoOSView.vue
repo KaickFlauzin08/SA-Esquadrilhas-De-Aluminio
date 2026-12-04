@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { carregarObra, concluirObra, type ObraCompleta } from '../../services/api'
+import IconeMobile from '../../Components/IconeMobile.vue'
+import './mobile.css'
+import { carregarObra, concluirObra, protocolo, type ObraCompleta } from '../../services/api'
 
 const router = useRouter()
 const route = useRoute()
@@ -15,9 +17,18 @@ const erro = ref('')
 const email = ref('')
 
 const total = computed(() => obra.value?.itens.length ?? 0)
-const feitos = computed(() => obra.value?.instalados.length ?? 0)
+const feitos = computed(() => Math.min(obra.value?.instalados.length ?? 0, total.value))
 const faltando = computed(() => total.value > 0 && feitos.value < total.value)
-const percentual = computed(() => (total.value === 0 ? 100 : Math.round((Math.min(feitos.value, total.value) / total.value) * 100)))
+const pendente = computed(() => obra.value?.bloqueada ?? false)
+const pronto = computed(() => !faltando.value && !pendente.value)
+const percentual = computed(() => (total.value === 0 ? 100 : Math.round((feitos.value / total.value) * 100)))
+
+const resumoTitulo = computed(() => {
+  const itens = obra.value?.itens ?? []
+  const primeiro = itens[0]
+  if (!primeiro) return 'Instalação de esquadrias'
+  return itens.length > 1 ? `${primeiro.descricaoItem} e mais ${itens.length - 1}` : primeiro.descricaoItem
+})
 
 async function carregar() {
   carregando.value = true
@@ -35,7 +46,7 @@ async function carregar() {
 }
 
 async function concluir() {
-  if (!obra.value) return
+  if (!obra.value || !pronto.value) return
   erro.value = ''
 
   if (email.value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value)) {
@@ -64,7 +75,7 @@ onMounted(carregar)
         <button class="back" type="button" aria-label="Voltar" @click="router.push({ name: 'ExecucaoOS', params: { id } })">‹</button>
         <div>
           <h1>Finalização de Obra</h1>
-          <p>Conferência final do serviço</p>
+          <p>OS #{{ id }} · Conferência final</p>
         </div>
       </div>
     </header>
@@ -76,47 +87,61 @@ onMounted(carregar)
         <button class="secondary" @click="carregar">Tentar novamente</button>
       </div>
 
-      <template v-else-if="concluida">
-        <div class="card success" style="text-align:center;padding:25px 16px">
-          <div style="font-size:34px">✓</div>
-          <h2>Serviço concluído com sucesso!</h2>
-          <p class="muted">A ordem de serviço #{{ id }} foi registrada como concluída.</p>
-        </div>
-        <div class="actions">
-          <button class="primary" @click="router.push('/agenda')">Voltar para agenda inicial</button>
-        </div>
-      </template>
-
       <template v-else>
-        <div class="card">
-          <div class="row"><span class="eyebrow">OS #{{ id }}</span><span class="pill" :class="faltando ? 'pill-warn' : ''">{{ percentual }}% instalado</span></div>
-          <h2>Conferir e concluir</h2>
-          <p class="muted">Confira os dados abaixo antes de concluir a ordem de serviço.</p>
+        <div class="card m-hero">
+          <div class="m-hero-icon" :class="pronto ? 'm-hero-ok' : 'm-hero-wait'">
+            <IconeMobile :nome="pronto ? 'check' : 'warning'" :tamanho="30" />
+          </div>
+          <div class="m-hero-title">
+            {{ concluida ? 'Serviço concluído com sucesso!' : pronto ? 'Tudo pronto para concluir' : 'Ainda há pendências' }}
+          </div>
+          <p v-if="concluida">A ordem de serviço {{ protocolo(obra.projeto) }} foi registrada como concluída.</p>
+          <p v-else-if="pronto">Todas as etapas foram verificadas e registradas conforme o padrão de qualidade.</p>
+          <p v-else-if="pendente">Existe uma ocorrência em aberto. Ela precisa ser resolvida antes de finalizar.</p>
+          <p v-else>Ainda há itens do checklist sem conferência ({{ feitos }}/{{ total }}).</p>
         </div>
 
-        <div v-if="faltando" class="notice warning" style="margin-bottom:13px">
-          Ainda há itens do checklist sem conferência ({{ feitos }}/{{ total }}).
-          <button class="secondary" @click="router.push({ name: 'ExecucaoOS', params: { id } })">Voltar ao checklist</button>
-        </div>
+        <template v-if="!concluida">
+          <div class="card">
+            <p class="m-title" style="margin-bottom:10px">E-mail do cliente</p>
+            <div class="m-input-wrap">
+              <input class="field" type="email" v-model.trim="email" placeholder="cliente@email.com" aria-label="E-mail do cliente" />
+              <span class="m-input-ico"><IconeMobile nome="mail" :tamanho="16" /></span>
+            </div>
+            <div class="m-note">
+              <IconeMobile nome="info" :tamanho="14" />
+              <span>Este e-mail fica salvo no cadastro do cliente, para o envio do formulário de avaliação do serviço prestado.</span>
+            </div>
+          </div>
 
-        <div class="card">
-          <h3>E-mail do cliente</h3>
-          <label for="email">Endereço de e-mail</label>
-          <input id="email" class="field" type="email" v-model.trim="email" placeholder="cliente@email.com" />
-          <p class="muted">O e-mail fica salvo no cadastro do cliente para o envio da avaliação.</p>
-        </div>
-
-        <div class="card">
-          <div class="row"><h3>Resumo da execução</h3><span class="pill">{{ feitos }}/{{ total }} itens</span></div>
-          <p><strong>{{ obra.orcamento?.nomeCliente ?? `Obra #${id}` }}</strong></p>
-          <p class="muted">{{ obra.orcamento?.enderecoObra || 'Endereço não informado' }}</p>
-        </div>
+          <div class="card">
+            <div class="m-head"><p class="m-title">Resumo da execução</p><span class="m-count" :style="{ color: pronto ? '#15966d' : '#a85d00' }">{{ percentual }}% finalizado</span></div>
+            <div class="m-summary">
+              <span class="m-summary-ico"><IconeMobile nome="window" :tamanho="22" /></span>
+              <div>
+                <div class="m-value" style="font-size:13px">{{ resumoTitulo }}</div>
+                <div class="m-sub" style="margin:2px 0 0">Protocolo: {{ protocolo(obra.projeto) }}</div>
+              </div>
+            </div>
+          </div>
+        </template>
 
         <div v-if="erro" class="erro">{{ erro }}</div>
 
-        <div class="actions">
-          <button class="primary" :disabled="salvando || faltando" @click="concluir">{{ salvando ? 'Salvando...' : 'Concluir ordem de serviço ✓' }}</button>
-          <button class="secondary" @click="router.push('/agenda')">Voltar para agenda inicial</button>
+        <div class="m-bar">
+          <template v-if="concluida">
+            <button class="m-btn m-btn-blue" @click="router.push('/agenda')">Voltar para Agenda Inicial</button>
+          </template>
+          <template v-else>
+            <button v-if="pendente" class="m-btn m-btn-white" @click="router.push({ name: 'PendenciaOS', params: { id } })">
+              <IconeMobile nome="hourglass" :tamanho="16" /> Ver pendência
+            </button>
+            <button v-else-if="faltando" class="m-btn m-btn-white" @click="router.push({ name: 'ExecucaoOS', params: { id } })">Voltar ao checklist</button>
+            <button class="m-btn m-btn-blue" :disabled="salvando || !pronto" @click="concluir">
+              {{ salvando ? 'Salvando...' : 'Salvar e Concluir' }} <IconeMobile v-if="!salvando" nome="check" :tamanho="16" />
+            </button>
+            <button class="m-btn m-btn-white" @click="router.push('/agenda')">Voltar para Agenda Inicial</button>
+          </template>
         </div>
       </template>
     </section>

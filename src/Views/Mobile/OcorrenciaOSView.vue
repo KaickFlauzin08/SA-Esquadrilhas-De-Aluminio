@@ -1,73 +1,63 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import IconeMobile from '../../Components/IconeMobile.vue'
+import './mobile.css'
 import { criarOcorrencia, lerFoto } from '../../services/api'
 
 const router = useRouter()
 const route = useRoute()
 const id = Number(route.params.id)
 
-// Os valores (MATERIAL, TECNICA...) são os que a API e o painel web já usam
+// "api" é o valor que a API e o painel web já usam (MATERIAL, TECNICA, EMBARGO, CLIENTE)
 const tipos = [
-  { valor: 'MATERIAL', rotulo: 'Material com defeito ou faltando' },
-  { valor: 'TECNICA', rotulo: 'Problema técnico / erro de medida' },
-  { valor: 'EMBARGO', rotulo: 'Obra embargada / sem acesso' },
-  { valor: 'CLIENTE', rotulo: 'Problema com o cliente' },
-]
-const severidades = [
-  { valor: 'BAIXA', rotulo: 'Baixa' },
-  { valor: 'MEDIA', rotulo: 'Média' },
-  { valor: 'ALTA', rotulo: 'Alta' },
-  { valor: 'CRITICA', rotulo: 'Crítica' },
+  { chave: 'material', api: 'MATERIAL', rotulo: 'Material com defeito', gravidade: 'MEDIA' },
+  { chave: 'medida', api: 'TECNICA', rotulo: 'Erro de medida', gravidade: 'MEDIA' },
+  { chave: 'atraso', api: 'MATERIAL', rotulo: 'Atraso na entrega', gravidade: 'MEDIA' },
+  { chave: 'embargo', api: 'EMBARGO', rotulo: 'Obra embargada / sem acesso', gravidade: 'ALTA' },
 ]
 
-const titulo = ref('')
-const tipo = ref('MATERIAL')
-const severidade = ref('MEDIA')
+const tipoSelecionado = ref('material')
 const descricao = ref('')
-const bloqueiaObra = ref(false)
 const foto = ref<string | null>(null)
 const salvando = ref(false)
 const erro = ref('')
 
-// Embargo sempre bloqueia a obra
-watch(tipo, (v) => {
-  if (v === 'EMBARGO') bloqueiaObra.value = true
-})
-
 async function selecionarFoto(evento: Event) {
   const input = evento.target as HTMLInputElement
   const arquivo = input.files?.[0]
+  input.value = ''
   if (!arquivo) return
   erro.value = ''
   try {
     foto.value = await lerFoto(arquivo)
   } catch (e) {
-    foto.value = null
     erro.value = e instanceof Error ? e.message : 'Não foi possível ler a foto.'
   }
 }
 
 async function salvar() {
   erro.value = ''
-  if (!titulo.value.trim() || !descricao.value.trim()) {
-    erro.value = 'Informe o título e a descrição do problema.'
+  const tipo = tipos.find((t) => t.chave === tipoSelecionado.value)
+  if (!tipo) return
+  if (!descricao.value.trim()) {
+    erro.value = 'Descreva o problema encontrado.'
     return
   }
 
   salvando.value = true
   try {
+    // Toda ocorrência aberta impede a finalização da obra até ser resolvida
     await criarOcorrencia({
       projetoId: id,
-      titulo: titulo.value,
-      tipo: tipo.value,
-      severidade: severidade.value,
-      descricao: descricao.value,
+      titulo: tipo.rotulo,
+      tipo: tipo.api,
+      severidade: tipo.gravidade,
+      descricao: descricao.value.trim(),
       fotoUrl: foto.value,
-      bloqueiaObra: bloqueiaObra.value,
+      bloqueiaObra: true,
     })
-    // Se bloqueou a obra, vai para a pendência; senão volta para a execução
-    router.replace({ name: bloqueiaObra.value ? 'PendenciaOS' : 'ExecucaoOS', params: { id } })
+    router.replace({ name: 'PendenciaOS', params: { id } })
   } catch (e) {
     erro.value = e instanceof Error ? e.message : 'Não foi possível salvar a ocorrência.'
   } finally {
@@ -83,50 +73,63 @@ async function salvar() {
         <button class="back" type="button" aria-label="Voltar" @click="router.back()">‹</button>
         <div>
           <h1>Registro de Ocorrência</h1>
-          <p>OS #{{ id }} - Relato de problema</p>
+          <p>OS #{{ id }} · Relato de problema</p>
         </div>
       </div>
     </header>
     <section class="content">
       <div class="card">
-        <h2>Registro de ocorrência</h2>
-        <p class="muted">Informe o problema encontrado durante a execução da ordem de serviço.</p>
-
-        <label for="titulo">Título *</label>
-        <input id="titulo" class="field" v-model="titulo" maxlength="100" placeholder="Ex.: Vidro da janela trincado" />
-
-        <label for="tipo">Tipo de ocorrência *</label>
-        <select id="tipo" class="field" v-model="tipo">
-          <option v-for="t in tipos" :key="t.valor" :value="t.valor">{{ t.rotulo }}</option>
-        </select>
-
-        <label for="severidade">Gravidade *</label>
-        <select id="severidade" class="field" v-model="severidade">
-          <option v-for="s in severidades" :key="s.valor" :value="s.valor">{{ s.rotulo }}</option>
-        </select>
-
-        <label for="descricao">Descrição do problema *</label>
-        <textarea id="descricao" class="field" v-model="descricao" placeholder="Descreva detalhadamente o ocorrido..."></textarea>
-
-        <label class="item" style="margin:12px 0 0;padding:0;border:0;cursor:pointer;font-size:12px">
-          <input class="check" type="checkbox" v-model="bloqueiaObra" :disabled="tipo === 'EMBARGO'" />
-          <span style="font-weight:600">Este problema impede a continuação da obra</span>
-        </label>
+        <div class="m-head"><p class="m-title">Tipo de ocorrência</p><span class="m-tag m-tag-red">Obrigatório</span></div>
+        <button
+          v-for="t in tipos"
+          :key="t.chave"
+          type="button"
+          role="radio"
+          class="m-radio"
+          :class="{ on: tipoSelecionado === t.chave }"
+          :aria-checked="tipoSelecionado === t.chave"
+          @click="tipoSelecionado = t.chave"
+        >
+          <span>{{ t.rotulo }}</span>
+          <span class="m-dot"><IconeMobile v-if="tipoSelecionado === t.chave" nome="check" :tamanho="13" /></span>
+        </button>
       </div>
 
       <div class="card">
-        <h3>Evidência (foto)</h3>
-        <p class="muted">Tire ou selecione uma foto para documentar a ocorrência.</p>
-        <input class="field" type="file" accept="image/*" capture="environment" @change="selecionarFoto" />
-        <img v-if="foto" :src="foto" alt="Pré-visualização da foto" style="width:100%;border-radius:11px;margin-top:10px" />
+        <div class="m-head"><p class="m-title">Descrição do problema</p></div>
+        <textarea class="field" v-model="descricao" placeholder="Descreva detalhadamente o ocorrido..."></textarea>
       </div>
 
-      <div class="notice warning">⚠️ Registre informações verdadeiras e imagens relacionadas à ocorrência.</div>
+      <div class="card">
+        <div class="m-head"><p class="m-title">Evidências (foto)</p></div>
+        <div class="m-evid">
+          <div v-if="foto" class="m-thumb">
+            <img :src="foto" alt="Foto da ocorrência" />
+            <button class="m-remove" type="button" aria-label="Remover foto" @click="foto = null"><IconeMobile nome="x" :tamanho="12" /></button>
+          </div>
+          <label v-else class="m-add">
+            <span class="m-add-icon"><IconeMobile nome="plus" :tamanho="16" /></span>
+            ADICIONAR
+            <input type="file" accept="image/*" capture="environment" @change="selecionarFoto" />
+          </label>
+        </div>
+        <p class="m-sub" style="margin:10px 0 0;font-style:italic">Mínimo 1 foto comprobatória recomendada.</p>
+      </div>
+
+      <div class="m-alert">
+        <IconeMobile nome="warning" :tamanho="18" />
+        <div>
+          <strong>Aviso importante</strong>
+          Você não poderá finalizar a obra enquanto esta ocorrência estiver ativa.
+        </div>
+      </div>
 
       <div v-if="erro" class="erro" style="margin-top:13px">{{ erro }}</div>
 
-      <div class="actions">
-        <button class="danger" :disabled="salvando" @click="salvar">{{ salvando ? 'Salvando...' : 'Salvar ocorrência ✓' }}</button>
+      <div class="m-bar">
+        <button class="m-btn m-btn-red" :disabled="salvando" @click="salvar">
+          {{ salvando ? 'Salvando...' : 'Salvar Ocorrência' }} <IconeMobile v-if="!salvando" nome="check" :tamanho="16" />
+        </button>
       </div>
     </section>
   </main>

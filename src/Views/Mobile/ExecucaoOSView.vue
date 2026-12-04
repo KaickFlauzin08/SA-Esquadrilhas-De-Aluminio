@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import IconeMobile from '../../Components/IconeMobile.vue'
+import './mobile.css'
 import {
   carregarObra,
   iniciarExecucao,
+  lerFoto,
   marcarItemInstalado,
   podeExecutar,
+  salvarFotoEtapa,
   type ItemOrcamento,
   type ObraCompleta,
 } from '../../services/api'
@@ -18,9 +22,18 @@ const obra = ref<ObraCompleta | null>(null)
 const carregando = ref(true)
 const erro = ref('')
 const salvandoId = ref<number | null>(null)
+const salvandoEtapa = ref<string | null>(null)
+const editando = ref<string | null>(null)
+const textoDescricao = ref('')
+
+const etapas = [
+  { chave: 'INICIO', titulo: 'Início' },
+  { chave: 'ANDAMENTO', titulo: 'Andamento' },
+  { chave: 'CONCLUIDO', titulo: 'Concluído' },
+]
 
 const status = computed(() => obra.value?.projeto.statusProducao ?? '')
-const liberado = computed(() => podeExecutar(status.value) && !obra.value?.bloqueada)
+const liberado = computed(() => podeExecutar(status.value))
 
 const checklist = computed(() =>
   (obra.value?.itens ?? []).map((item) => ({
@@ -30,12 +43,11 @@ const checklist = computed(() =>
 )
 const concluidos = computed(() => checklist.value.filter((c) => c.ok).length)
 const todosOk = computed(() => concluidos.value === checklist.value.length)
+const podeFinalizar = computed(() => todosOk.value && liberado.value && !obra.value?.bloqueada)
 
-const etapas = computed(() => [
-  { titulo: 'Início', texto: 'Conferência e preparação do local.', ok: status.value === 'EM_INSTALACAO' || status.value === 'CONCLUIDO' },
-  { titulo: 'Andamento', texto: 'Instalação dos materiais liberados.', ok: concluidos.value > 0 },
-  { titulo: 'Conclusão', texto: 'Registro final e conferência do serviço.', ok: status.value === 'CONCLUIDO' },
-])
+function fotoDaEtapa(chave: string): string | null {
+  return obra.value?.fotosEtapa[chave]?.foto ?? null
+}
 
 async function carregar() {
   carregando.value = true
@@ -43,7 +55,7 @@ async function carregar() {
   try {
     let dados = await carregarObra(id)
     // Ao abrir a execução de uma obra liberada, ela passa para "Em instalação"
-    if (dados.projeto.statusProducao === 'LIBERADO' && !dados.bloqueada) {
+    if (dados.projeto.statusProducao === 'LIBERADO') {
       await iniciarExecucao(dados.projeto)
       dados = await carregarObra(id)
     }
@@ -56,32 +68,66 @@ async function carregar() {
 }
 
 // Cada item marcado é gravado na hora (RegistroObra). Depois de salvo, não desmarca.
-async function marcar(item: ItemOrcamento, evento: Event) {
-  const caixa = evento.target as HTMLInputElement
-  if (!obra.value || salvandoId.value !== null) {
-    caixa.checked = false
-    return
-  }
+async function marcar(item: ItemOrcamento) {
+  if (!obra.value || salvandoId.value !== null) return
   salvandoId.value = item.id
   erro.value = ''
   try {
     await marcarItemInstalado(id, item)
     obra.value.instalados.push(item.id)
   } catch (e) {
-    caixa.checked = false
     erro.value = e instanceof Error ? e.message : 'Não foi possível salvar o item.'
   } finally {
     salvandoId.value = null
   }
 }
 
-function registrarOcorrencia() {
-  router.push({ name: 'OcorrenciaOS', params: { id } })
+// Foto de uma etapa (início, andamento ou conclusão)
+async function trocarFoto(chave: string, evento: Event) {
+  const input = evento.target as HTMLInputElement
+  const arquivo = input.files?.[0]
+  input.value = ''
+  if (!arquivo || !obra.value) return
+  salvandoEtapa.value = chave
+  erro.value = ''
+  try {
+    const foto = await lerFoto(arquivo)
+    const descricao = obra.value.fotosEtapa[chave]?.descricao ?? ''
+    await salvarFotoEtapa(id, chave, foto, descricao)
+    obra.value.fotosEtapa[chave] = { foto, descricao }
+  } catch (e) {
+    erro.value = e instanceof Error ? e.message : 'Não foi possível salvar a foto.'
+  } finally {
+    salvandoEtapa.value = null
+  }
 }
 
-function finalizar() {
-  router.push({ name: 'FinalizacaoOS', params: { id } })
+function abrirDescricao(chave: string) {
+  if (editando.value === chave) {
+    editando.value = null
+    return
+  }
+  editando.value = chave
+  textoDescricao.value = obra.value?.fotosEtapa[chave]?.descricao ?? ''
 }
+
+async function salvarDescricao(chave: string) {
+  if (!obra.value) return
+  salvandoEtapa.value = chave
+  erro.value = ''
+  try {
+    const foto = obra.value.fotosEtapa[chave]?.foto ?? null
+    await salvarFotoEtapa(id, chave, foto, textoDescricao.value.trim())
+    obra.value.fotosEtapa[chave] = { foto, descricao: textoDescricao.value.trim() }
+    editando.value = null
+  } catch (e) {
+    erro.value = e instanceof Error ? e.message : 'Não foi possível salvar a descrição.'
+  } finally {
+    salvandoEtapa.value = null
+  }
+}
+
+const irPara = (name: string) => router.push({ name, params: { id } })
 
 onMounted(carregar)
 </script>
@@ -90,10 +136,10 @@ onMounted(carregar)
   <main class="mobile-page">
     <header class="top">
       <div class="topline">
-        <button class="back" type="button" aria-label="Voltar" @click="router.push({ name: 'DetalhesOS', params: { id } })">‹</button>
+        <button class="back" type="button" aria-label="Voltar" @click="irPara('DetalhesOS')">‹</button>
         <div>
           <h1>Execução do Serviço</h1>
-          <p>Acompanhamento da instalação</p>
+          <p>OS #{{ id }} · Acompanhamento da instalação</p>
         </div>
       </div>
     </header>
@@ -106,61 +152,82 @@ onMounted(carregar)
       </div>
 
       <template v-else>
-        <div class="card">
-          <div class="row">
-            <span class="eyebrow">OS #{{ id }}</span>
-            <span class="pill" :class="status === 'CONCLUIDO' ? 'pill-gray' : ''">{{ status === 'CONCLUIDO' ? 'Concluída' : 'Em execução' }}</span>
-          </div>
-          <h2>Execução do serviço</h2>
-          <p class="muted">Registre problemas, confira os itens e acompanhe as etapas da obra.</p>
-        </div>
-
         <div v-if="erro" class="erro">{{ erro }}</div>
-
-        <div v-if="obra.bloqueada" class="notice warning" style="margin-bottom:13px">
-          <strong>Obra bloqueada por uma ocorrência em aberto.</strong>
-          <button class="secondary" @click="router.push({ name: 'PendenciaOS', params: { id } })">Ver pendência</button>
-        </div>
-        <div v-else-if="!liberado && status !== 'CONCLUIDO'" class="notice" style="margin-bottom:13px">
+        <div v-if="!liberado && status !== 'CONCLUIDO'" class="notice" style="margin-bottom:13px">
           Esta obra ainda não foi liberada para instalação.
         </div>
 
         <div class="card">
-          <div class="row"><h3>Relatar problema</h3><span class="eyebrow">Opcional</span></div>
-          <p class="muted">Encontrou algum problema durante o serviço?</p>
-          <button class="danger" @click="registrarOcorrencia">⚠ Relatar ocorrência</button>
+          <div class="m-head"><p class="m-title">Relatar problema inicial</p><span class="m-tag m-tag-red">Opcional</span></div>
+          <p class="m-sub">Relate abaixo:</p>
+          <button class="m-btn m-btn-red" @click="irPara('OcorrenciaOS')">
+            <IconeMobile nome="warning" :tamanho="16" /> Relatar ocorrência
+          </button>
         </div>
 
         <div class="card">
-          <div class="row"><h3>Checklist de itens</h3><span class="muted">{{ concluidos }}/{{ checklist.length }} concluídos</span></div>
-          <p v-if="checklist.length === 0" class="muted">Nenhum item cadastrado no orçamento desta obra.</p>
-          <label v-for="c in checklist" :key="c.item.id" class="item" style="margin:0;cursor:pointer;font-size:13px;font-weight:400">
-            <input
-              class="check"
-              type="checkbox"
-              :checked="c.ok"
-              :disabled="c.ok || !liberado || salvandoId !== null"
-              @change="marcar(c.item, $event)"
-            />
-            <div>
-              <strong>{{ c.item.quantidade }}x {{ c.item.descricaoItem }}</strong>
-              <div class="muted">{{ c.item.largura }} × {{ c.item.altura }} mm<template v-if="c.item.tipoAbertura"> · {{ c.item.tipoAbertura }}</template></div>
-              <div v-if="salvandoId === c.item.id" class="muted">Salvando...</div>
+          <div class="m-head"><p class="m-title">Checklist de itens</p><span class="m-count">{{ concluidos }}/{{ checklist.length }} concluídos</span></div>
+          <p v-if="checklist.length === 0" class="m-sub">Nenhum item cadastrado no orçamento desta obra.</p>
+          <button
+            v-for="c in checklist"
+            :key="c.item.id"
+            type="button"
+            class="m-check-row"
+            :class="{ done: c.ok, off: c.ok || !liberado }"
+            :disabled="c.ok || !liberado || salvandoId !== null"
+            @click="marcar(c.item)"
+          >
+            <span class="m-box"><IconeMobile v-if="c.ok" nome="check" :tamanho="14" /></span>
+            <span>
+              {{ c.item.quantidade }}x {{ c.item.descricaoItem }}
+              <small>{{ salvandoId === c.item.id ? 'Salvando...' : `${c.item.largura} × ${c.item.altura} mm` }}</small>
+            </span>
+          </button>
+        </div>
+
+        <p class="m-section">Etapas da obra</p>
+        <div class="m-stage-grid">
+          <div v-for="e in etapas" :key="e.chave" class="m-stage" :class="{ 'm-stage-wide': e.chave === 'CONCLUIDO' }">
+            <div class="m-stage-head">
+              <span>{{ e.titulo }}</span>
+              <span v-if="fotoDaEtapa(e.chave)" class="m-badge-ok"><IconeMobile nome="check" :tamanho="11" /></span>
             </div>
-          </label>
-        </div>
 
-        <div class="card">
-          <h3>Etapas da obra</h3>
-          <div class="item" v-for="(etapa, i) in etapas" :key="etapa.titulo">
-            <span class="step-icon">{{ etapa.ok ? '✓' : i + 1 }}</span>
-            <div><strong>{{ etapa.titulo }}</strong><p class="muted">{{ etapa.texto }}</p></div>
+            <label class="m-photo" :class="{ filled: fotoDaEtapa(e.chave) }">
+              <img v-if="fotoDaEtapa(e.chave)" :src="fotoDaEtapa(e.chave) ?? ''" :alt="`Foto da etapa ${e.titulo}`" />
+              <span v-else-if="salvandoEtapa === e.chave" class="m-stage-hint">Salvando...</span>
+              <span v-else class="m-plus"><IconeMobile nome="plus" :tamanho="20" /></span>
+              <input type="file" accept="image/*" capture="environment" :disabled="!liberado || salvandoEtapa !== null" @change="trocarFoto(e.chave, $event)" />
+            </label>
+
+            <template v-if="e.chave === 'CONCLUIDO'">
+              <div class="m-stage-label" style="margin-top:10px">Concluído</div>
+              <div class="m-stage-hint">Foto final após limpeza</div>
+            </template>
+            <template v-else>
+              <button class="m-stage-btn" :disabled="!liberado" @click="abrirDescricao(e.chave)">
+                <IconeMobile nome="camera" :tamanho="13" /> Descrição
+              </button>
+              <div v-if="editando === e.chave" class="m-desc">
+                <textarea class="field" v-model="textoDescricao" placeholder="Descreva esta etapa..."></textarea>
+                <button class="m-btn m-btn-blue" :disabled="salvandoEtapa !== null" @click="salvarDescricao(e.chave)">Salvar</button>
+              </div>
+              <div v-else-if="obra.fotosEtapa[e.chave]?.descricao" class="m-stage-hint" style="margin-top:8px">
+                {{ obra.fotosEtapa[e.chave]?.descricao }}
+              </div>
+            </template>
           </div>
         </div>
 
-        <div class="actions">
-          <p v-if="!todosOk" class="muted warning" style="padding:9px;border-radius:9px">Conclua todos os itens do checklist antes de finalizar.</p>
-          <button class="primary" :disabled="!todosOk || !liberado" @click="finalizar">Finalizar instalação ✓</button>
+        <div class="m-bar">
+          <button v-if="obra.bloqueada" class="m-fab" type="button" aria-label="Ver pendência" @click="irPara('PendenciaOS')">
+            <IconeMobile nome="headset" :tamanho="20" />
+          </button>
+          <p v-if="obra.bloqueada" class="m-bar-warn"><IconeMobile nome="warning" :tamanho="14" /> Resolva a ocorrência antes de finalizar</p>
+          <p v-else-if="!todosOk" class="m-bar-warn" style="color:#8491a7">Conclua todos os itens do checklist para finalizar.</p>
+          <button class="m-btn m-btn-blue" :disabled="!podeFinalizar" @click="irPara('FinalizacaoOS')">
+            Finalizar Instalação <IconeMobile nome="check" :tamanho="16" />
+          </button>
         </div>
       </template>
     </section>
