@@ -117,7 +117,7 @@ async function entrar() {
 
     // ---------- PASSO 4: guardar a sessão ----------
     try {
-      setSessao(tokenRecebido, usuarioRecebido)
+      setSessao(tokenRecebido, usuarioRecebido, lembrar.value)
     } catch (e) {
       console.error('Erro dentro do setSessao (utils/auth.ts):', e)
       erro.value = 'O login deu certo, mas falhou ao salvar a sessão (veja o Console).'
@@ -126,7 +126,15 @@ async function entrar() {
 
     // ---------- PASSO 5: ir para a próxima tela ----------
     const role = String(usuarioRecebido.roles ?? '').trim().toUpperCase() || 'TECNICO_CAMPO'
-    const destino = role === 'GESTOR' ? '/home' : '/projetos'
+    const celular = window.innerWidth <= 768
+
+    // Técnico de campo: sempre a agenda mobile (mesmo abrindo pelo PC)
+    // Gestor: /home no PC e /agenda no celular
+    let destino = '/agenda'
+
+    if (role === 'GESTOR' && !celular) {
+      destino = '/home'
+    }
 
     try {
       const falha = await router.replace(destino)
