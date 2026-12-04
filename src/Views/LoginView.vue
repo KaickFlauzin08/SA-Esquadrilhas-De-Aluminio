@@ -128,11 +128,11 @@ async function entrar() {
     const role = String(usuarioRecebido.roles ?? '').trim().toUpperCase() || 'TECNICO_CAMPO'
     const celular = window.innerWidth <= 768
 
-    let destino = '/projetos'
+    // Técnico de campo: sempre a agenda mobile (mesmo abrindo pelo PC)
+    // Gestor: /home no PC e /agenda no celular
+    let destino = '/agenda'
 
-    if (celular) {
-      destino = '/agenda'
-    } else if (role === 'GESTOR') {
+    if (role === 'GESTOR' && !celular) {
       destino = '/home'
     }
 

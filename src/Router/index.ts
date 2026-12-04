@@ -30,11 +30,15 @@ import PendenciaOSView from '../Views/Mobile/PendenciaOSView.vue'
 const LIMITE_MOBILE = 768
 
 function destinoInicial(role: string | null): string {
+  // Técnico de campo: sempre a experiência mobile (agenda), inclusive no PC
+  if (role === 'TECNICO_CAMPO') return '/agenda'
+
+  // Gestor no celular também usa a agenda
   if (typeof window !== 'undefined' && window.innerWidth <= LIMITE_MOBILE) {
     return '/agenda'
   }
 
-  return role === 'GESTOR' ? '/home' : '/projetos'
+  return role === 'GESTOR' ? '/home' : '/agenda'
 }
 
 const router = createRouter({
@@ -56,7 +60,7 @@ const router = createRouter({
       path: '/projetos',
       name: 'Projetos',
       component: ProjetosView,
-      meta: { roles: ['GESTOR', 'TECNICO_CAMPO'] }
+      meta: { roles: ['GESTOR'] }
     },
     {
       path: '/projetos/novo',
@@ -80,13 +84,13 @@ const router = createRouter({
       path: '/liberacao',
       name: 'Liberacao',
       component: LiberacaoView,
-      meta: { roles: ['GESTOR', 'TECNICO_CAMPO'] }
+      meta: { roles: ['GESTOR'] }
     },
     {
       path: '/ocorrencia',
       name: 'Ocorrencia',
       component: OcorrenciaView,
-      meta: { roles: ['GESTOR', 'TECNICO_CAMPO'] }
+      meta: { roles: ['GESTOR'] }
     },
     {
       path: '/equipes',
