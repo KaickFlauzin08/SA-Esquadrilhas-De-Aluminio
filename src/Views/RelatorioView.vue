@@ -24,7 +24,7 @@ interface ReportItem {
   notes: string
 }
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5037/api'
+const API_URL = import.meta.env.VITE_API_URL || 'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api'
 const usuarioLogado = getUsuario()
 const nomeUsuario = computed(() => usuarioLogado?.nome || 'Gestor')
 
