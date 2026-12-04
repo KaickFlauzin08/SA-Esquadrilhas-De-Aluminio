@@ -91,7 +91,7 @@ async function carregarRelatorios() {
       fetch(`${API_URL}/projeto`, { headers }),
       fetch(`${API_URL}/orcamento`, { headers }),
       fetch(`${API_URL}/registroobra`, { headers }),
-      fetch(`${API_URL}/usuario`, { headers }),
+      fetch(`${API_URL}/user`, { headers }),
     ])
 
     const listaProjetos = resProj.ok ? await resProj.json() : []

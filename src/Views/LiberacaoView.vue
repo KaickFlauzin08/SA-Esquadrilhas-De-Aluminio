@@ -123,13 +123,13 @@ async function carregarExpedicao() {
       fetch(`${API_URL}/projeto`, { headers }),
       fetch(`${API_URL}/orcamento`, { headers }),
       fetch(`${API_URL}/registroobra`, { headers }),
-      fetch(`${API_URL}/ocorrencia?resolvida=false`, { headers }),
+      fetch(`${API_URL}/ocorrencia?resolvida=false`, { headers }).catch(() => null),
     ])
 
     const listaProjetos = resProj.ok ? await resProj.json() : []
     const listaOrcamentos = resOrc.ok ? await resOrc.json() : []
     const listaRegistros = resReg.ok ? await resReg.json() : []
-    const listaOcorrencias = resOco.ok ? await resOco.json() : []
+    const listaOcorrencias = resOco?.ok ? await resOco.json() : []
 
     const mapaOrc = new Map<number, any>()
     for (const o of listaOrcamentos) mapaOrc.set(o.id, o)

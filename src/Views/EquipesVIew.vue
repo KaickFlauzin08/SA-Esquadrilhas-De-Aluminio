@@ -103,14 +103,14 @@ const [resProj, resOrc, resUsu, resEquipe, resReg] = await Promise.all([
   fetch(`${API_URL}/projeto`, { headers }),
   fetch(`${API_URL}/orcamento`, { headers }),
   fetch(`${API_URL}/user`, { headers }),
-  fetch(`${API_URL}/equipe`, { headers }),
+  fetch(`${API_URL}/equipe`, { headers }).catch(() => null),
   fetch(`${API_URL}/registroobra`, { headers }),
 ])
 
     const listaProjetos = resProj.ok ? await resProj.json() : []
     const listaOrcamentos = resOrc.ok ? await resOrc.json() : []
     const listaUsuarios = resUsu.ok ? await resUsu.json() : []
-    const listaEquipes = resEquipe.ok ? await resEquipe.json() : []
+    const listaEquipes = resEquipe?.ok ? await resEquipe.json() : []
     const listaRegistros = resReg.ok ? await resReg.json() : []
 
     const mapaOrc = new Map<number, any>()

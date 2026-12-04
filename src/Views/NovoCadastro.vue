@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import Sidebar from '../Components/Sidebar.vue'
 import { getToken, getUsuario } from '../utils/auth'
@@ -35,142 +35,15 @@ const whatsapp = ref<string>('')
 const emailCliente = ref<string>('')
 const enderecoObra = ref<string>('')
 
-// Especificações Técnicas
+// Especificações Técnicas (CriarItemOrcamentoDto)
+const alturaMm = ref<number | null>(null)
+const larguraMm = ref<number | null>(null)
+const tipoAbertura = ref<string>('Correr (2 Folhas)')
+const ladoAbertura = ref<string>('Direita (p/ fora)')
+const posicaoFechadura = ref<string>('')
+const localResidencia = ref<string>('')
 const valorOrcamento = ref<number>(0)
 const observacoesTecnicas = ref<string>('')
-
-// Itens do projeto (CriarItemOrcamentoDto): cada item tem as suas próprias especificações
-interface ItemTecnico {
-  descricao: string
-  alturaMm: number | null
-  larguraMm: number | null
-  tipoAbertura: string
-  ladoAbertura: string
-  posicaoFechadura: string
-  localResidencia: string
-}
-
-const TIPOS_ABERTURA = ['Correr (2 Folhas)', 'Correr (4 Folhas)', 'Maxim-Ar', 'Pivotante', 'Giro (1 Folha)']
-const LADOS_ABERTURA = ['Direita (p/ fora)', 'Esquerda (p/ fora)', 'Direita (p/ dentro)', 'Esquerda (p/ dentro)', 'Bilateral']
-const OPCOES_QUANTIDADE = [1, 2, 3, 4, 5]
-const MAX_ITENS = 50
-
-function novoItem(): ItemTecnico {
-  return {
-    descricao: '',
-    alturaMm: null,
-    larguraMm: null,
-    tipoAbertura: TIPOS_ABERTURA[0] ?? '',
-    ladoAbertura: LADOS_ABERTURA[0] ?? '',
-    posicaoFechadura: '',
-    localResidencia: '',
-  }
-}
-
-const itens = ref<ItemTecnico[]>([])
-
-// Seletor "Itens"
-const menuItensAberto = ref<boolean>(false)
-const mostrandoMais = ref<boolean>(false)
-const quantidadeMais = ref<number | null>(6)
-const seletorItensRef = ref<HTMLElement | null>(null)
-
-// Edição de um item (modal)
-const itemEditando = ref<number | null>(null)
-const tentouSalvarItem = ref<boolean>(false)
-const descricaoInputRef = ref<HTMLInputElement | null>(null)
-const itemAtual = computed(() => (itemEditando.value === null ? null : (itens.value[itemEditando.value] ?? null)))
-
-// Obrigatórios: descrição, altura e largura (os demais têm valor padrão ou são opcionais)
-function itemCompleto(item: ItemTecnico): boolean {
-  return item.descricao.trim() !== '' && Number(item.alturaMm) > 0 && Number(item.larguraMm) > 0
-}
-
-function itemTemDados(item: ItemTecnico): boolean {
-  return (
-    item.descricao.trim() !== '' ||
-    Number(item.alturaMm) > 0 ||
-    Number(item.larguraMm) > 0 ||
-    item.posicaoFechadura.trim() !== '' ||
-    item.localResidencia.trim() !== ''
-  )
-}
-
-const itensCompletos = computed(() => itens.value.filter(itemCompleto).length)
-
-function resumoItem(item: ItemTecnico): string {
-  if (!itemTemDados(item)) return 'Clique para preencher'
-  const medidas = Number(item.larguraMm) > 0 && Number(item.alturaMm) > 0 ? `${item.larguraMm} × ${item.alturaMm} mm` : 'medidas pendentes'
-  return item.descricao.trim() ? `${item.descricao.trim()} — ${medidas}` : medidas
-}
-
-function alternarMenuItens() {
-  menuItensAberto.value = !menuItensAberto.value
-  mostrandoMais.value = false
-}
-
-function fecharMenuItens() {
-  menuItensAberto.value = false
-  mostrandoMais.value = false
-}
-
-// Aumenta ou diminui a lista mantendo o que já foi preenchido
-function definirQuantidade(quantidade: number) {
-  const novo = Math.max(1, Math.min(MAX_ITENS, Math.floor(quantidade)))
-  const atual = itens.value.length
-
-  if (novo < atual) {
-    const perdera = itens.value.slice(novo).some(itemTemDados)
-    if (perdera && !window.confirm(`Reduzir para ${novo} ${novo === 1 ? 'item' : 'itens'} vai descartar os dados dos itens ${novo + 1} a ${atual}. Continuar?`)) {
-      return
-    }
-    itens.value.splice(novo)
-  } else {
-    for (let i = atual; i < novo; i++) itens.value.push(novoItem())
-  }
-  fecharMenuItens()
-}
-
-function aplicarMais() {
-  definirQuantidade(Math.max(6, Number(quantidadeMais.value) || 6))
-}
-
-function aoClicarFora(event: MouseEvent) {
-  const alvo = event.target as Node | null
-  if (menuItensAberto.value && seletorItensRef.value && alvo && !seletorItensRef.value.contains(alvo)) {
-    fecharMenuItens()
-  }
-}
-
-onMounted(() => document.addEventListener('click', aoClicarFora))
-onBeforeUnmount(() => document.removeEventListener('click', aoClicarFora))
-
-async function abrirItem(indice: number) {
-  itemEditando.value = indice
-  tentouSalvarItem.value = false
-  await nextTick()
-  descricaoInputRef.value?.focus()
-}
-
-// Os campos do modal editam o próprio item: fechar a tela nunca apaga o que foi digitado
-function fecharItem() {
-  itemEditando.value = null
-}
-
-function salvarItem(irParaProximo: boolean) {
-  const indice = itemEditando.value
-  const item = itemAtual.value
-  if (indice === null || !item) return
-
-  tentouSalvarItem.value = true
-  if (!itemCompleto(item)) return
-
-  if (irParaProximo && indice < itens.value.length - 1) {
-    abrirItem(indice + 1)
-  } else {
-    fecharItem()
-  }
-}
 
 // Condição de Pagamento (CriarParcelaPagamentoDto)
 const condicaoPagamento = ref<PaymentMethod>('CARTAO')
@@ -217,22 +90,8 @@ async function validarMedicao() {
     return
   }
 
-  if (itens.value.length === 0) {
-    alert('Selecione a quantidade em "Itens" e preencha as especificações de cada item.')
-    return
-  }
-
-  const primeiroIncompleto = itens.value.findIndex((item) => !itemCompleto(item))
-  if (primeiroIncompleto !== -1) {
-    const faltam = itens.value.map((item, i) => (itemCompleto(item) ? 0 : i + 1)).filter(Boolean)
-    alert(`Preencha descrição, altura e largura ${faltam.length === 1 ? 'do item' : 'dos itens'}: ${faltam.join(', ')}.`)
-    abrirItem(primeiroIncompleto)
-    return
-  }
-
   if (enviando.value) return
   enviando.value = true
-  let orcamentoSemProjetoId: number | null = null
 
   const headers = {
     'Content-Type': 'application/json',
@@ -262,37 +121,27 @@ async function validarMedicao() {
     if (!resOrc.ok) throw new Error('Falha ao cadastrar orçamento.')
     const orcamentoCriado = await resOrc.json()
     const orcamentoId: number = orcamentoCriado.id
-    orcamentoSemProjetoId = orcamentoId
 
-    // 2. Cadastra cada item com as suas próprias especificações (POST /api/orcamento/itens/cadastrar).
-    //    O valor do projeto é dividido entre os itens (a API soma valorUnitario x quantidade no total).
-    const valorTotal = Number(valorOrcamento.value) || 0
-    const totalItens = itens.value.length
-    const valorBase = Math.floor((valorTotal * 100) / totalItens) / 100
+    // 2. Cadastra o Item com as especificações técnicas (POST /api/orcamento/itens/cadastrar)
+    const descricaoItem = localResidencia.value.trim()
+      ? `${localResidencia.value.trim()} - ${tipoAbertura.value}`
+      : `Esquadria ${tipoAbertura.value}`
 
-    for (let i = 0; i < totalItens; i++) {
-      const item = itens.value[i]
-      if (!item) continue
-      const local = item.localResidencia.trim()
-      const valorUnitario = i === totalItens - 1 ? Math.round((valorTotal - valorBase * (totalItens - 1)) * 100) / 100 : valorBase
-
-      const resItem = await fetch(`${API_URL}/orcamento/itens/cadastrar`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          orcamentoId,
-          descricaoItem: local ? `${item.descricao.trim()} - ${local}` : item.descricao.trim(),
-          altura: Number(item.alturaMm),
-          largura: Number(item.larguraMm),
-          tipoAbertura: item.tipoAbertura,
-          ladoAbertura: item.ladoAbertura,
-          posicaoFechadura: item.posicaoFechadura.trim(),
-          valorUnitario,
-          quantidade: 1,
-        }),
-      })
-      if (!resItem.ok) throw new Error(`Falha ao cadastrar o item ${i + 1}.`)
-    }
+    await fetch(`${API_URL}/orcamento/itens/cadastrar`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        orcamentoId,
+        descricaoItem,
+        altura: alturaMm.value || 2100,
+        largura: larguraMm.value || 1500,
+        tipoAbertura: tipoAbertura.value,
+        ladoAbertura: ladoAbertura.value,
+        posicaoFechadura: posicaoFechadura.value.trim() || 'Centralizada a 1.10m',
+        valorUnitario: Number(valorOrcamento.value) || 0,
+        quantidade: 1,
+      }),
+    })
 
     // 3. Cadastra a Parcela de Pagamento (POST /api/orcamento/parcelas/cadastrar)
     await fetch(`${API_URL}/orcamento/parcelas/cadastrar`, {
@@ -321,8 +170,6 @@ async function validarMedicao() {
         status: 'APROVADO',
       }),
     })
-
-    orcamentoSemProjetoId = null
 
     // 5. Busca o projeto recém-criado para registrar a medição final e observações técnicas
     const resProjetos = await fetch(`${API_URL}/projeto`, { headers })
@@ -371,17 +218,7 @@ async function validarMedicao() {
     router.push('/projetos')
   } catch (err) {
     console.error('Erro ao validar medição:', err)
-
-    // Se algum item falhou, desfaz o orçamento criado para não ficar um cadastro pela metade
-    if (orcamentoSemProjetoId !== null) {
-      await fetch(`${API_URL}/orcamento/${orcamentoSemProjetoId}`, { method: 'DELETE', headers }).catch(() => undefined)
-    }
-
-    if (err instanceof Error && err.message.startsWith('Falha')) {
-      alert(`${err.message} O cadastro foi cancelado, tente novamente.`)
-    } else {
-      alert('Erro ao salvar medição na API. Verifique a conexão com o servidor.')
-    }
+    alert('Erro ao salvar medição na API. Verifique a conexão com o servidor.')
   } finally {
     enviando.value = false
   }
@@ -553,99 +390,82 @@ async function validarMedicao() {
               </div>
 
               <div class="fields-stack">
-                <div class="field-group">
-                  <label>ITENS DO PROJETO</label>
+                <div class="two-cols">
+                  <div class="field-group">
+                    <label>ALTURA (MM)</label>
+                    <input
+                      v-model.number="alturaMm"
+                      type="number"
+                      class="input-soft"
+                      placeholder="2100"
+                    />
+                  </div>
 
-                  <div ref="seletorItensRef" class="itens-picker" @keydown.esc="fecharMenuItens">
-                    <button
-                      type="button"
-                      class="itens-btn"
-                      aria-haspopup="listbox"
-                      :aria-expanded="menuItensAberto"
-                      @click="alternarMenuItens"
-                    >
-                      <span class="itens-btn-label">
-                        Itens
-                        <span v-if="itens.length" class="itens-badge">{{ itens.length }}</span>
-                      </span>
-                      <svg class="itens-chevron" :class="{ open: menuItensAberto }" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <div class="field-group">
+                    <label>LARGURA (MM)</label>
+                    <input
+                      v-model.number="larguraMm"
+                      type="number"
+                      class="input-soft"
+                      placeholder="1500"
+                    />
+                  </div>
+                </div>
+
+                <div class="two-cols">
+                  <div class="field-group">
+                    <label>TIPO DE ABERTURA</label>
+                    <div class="select-wrapper">
+                      <select v-model="tipoAbertura" class="select-outlined">
+                        <option value="Correr (2 Folhas)">Correr (2 Folhas)</option>
+                        <option value="Correr (4 Folhas)">Correr (4 Folhas)</option>
+                        <option value="Maxim-Ar">Maxim-Ar</option>
+                        <option value="Pivotante">Pivotante</option>
+                        <option value="Giro (1 Folha)">Giro (1 Folha)</option>
+                      </select>
+                      <svg class="chevron-icon" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
                       </svg>
-                    </button>
-
-                    <div v-if="menuItensAberto" class="itens-menu" role="listbox">
-                      <template v-if="!mostrandoMais">
-                        <button
-                          v-for="n in OPCOES_QUANTIDADE"
-                          :key="n"
-                          type="button"
-                          role="option"
-                          class="itens-option"
-                          :class="{ active: itens.length === n }"
-                          :aria-selected="itens.length === n"
-                          @click="definirQuantidade(n)"
-                        >
-                          {{ n }} {{ n === 1 ? 'item' : 'itens' }}
-                        </button>
-                        <button
-                          type="button"
-                          role="option"
-                          class="itens-option"
-                          :class="{ active: itens.length > 5 }"
-                          :aria-selected="itens.length > 5"
-                          @click="mostrandoMais = true"
-                        >
-                          Mais de 5 itens
-                        </button>
-                      </template>
-
-                      <div v-else class="itens-mais">
-                        <label for="quantidade-mais">QUANTOS ITENS? (6 A {{ MAX_ITENS }})</label>
-                        <input
-                          id="quantidade-mais"
-                          v-model.number="quantidadeMais"
-                          type="number"
-                          min="6"
-                          :max="MAX_ITENS"
-                          class="input-soft"
-                          @keydown.enter.prevent="aplicarMais"
-                        />
-                        <div class="itens-mais-actions">
-                          <button type="button" class="btn-cancel" @click="mostrandoMais = false">Voltar</button>
-                          <button type="button" class="select-file-btn" @click="aplicarMais">Aplicar</button>
-                        </div>
-                      </div>
                     </div>
                   </div>
 
-                  <template v-if="itens.length">
-                    <p class="itens-progress">
-                      {{ itensCompletos }} de {{ itens.length }} {{ itens.length === 1 ? 'item preenchido' : 'itens preenchidos' }}
-                    </p>
-                    <div class="itens-grid">
-                      <button
-                        v-for="(item, i) in itens"
-                        :key="i"
-                        type="button"
-                        class="item-card"
-                        :class="{ done: itemCompleto(item) }"
-                        @click="abrirItem(i)"
-                      >
-                        <span class="item-num">{{ i + 1 }}</span>
-                        <span class="item-info">
-                          <strong>Item {{ i + 1 }}</strong>
-                          <small>{{ resumoItem(item) }}</small>
-                        </span>
-                        <span class="item-status">
-                          <svg v-if="itemCompleto(item)" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.6">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-                          </svg>
-                          <span v-else>Preencher</span>
-                        </span>
-                      </button>
+                  <div class="field-group">
+                    <label>LADO DE ABERTURA</label>
+                    <div class="select-wrapper">
+                      <select v-model="ladoAbertura" class="select-outlined">
+                        <option value="Direita (p/ fora)">Direita (p/ fora)</option>
+                        <option value="Esquerda (p/ fora)">Esquerda (p/ fora)</option>
+                        <option value="Direita (p/ dentro)">Direita (p/ dentro)</option>
+                        <option value="Esquerda (p/ dentro)">Esquerda (p/ dentro)</option>
+                        <option value="Bilateral">Bilateral</option>
+                      </select>
+                      <svg class="chevron-icon" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+                      </svg>
                     </div>
-                  </template>
-                  <p v-else class="itens-vazio">Selecione a quantidade de itens e preencha as especificações de cada um.</p>
+                  </div>
+                </div>
+
+                <div class="two-cols">
+                  <div class="field-group">
+                    <label>POSIÇÃO FECHADURA</label>
+                    <input
+                      v-model="posicaoFechadura"
+                      type="text"
+                      class="input-soft"
+                      placeholder="Centralizada a 1.10m"
+                    />
+                  </div>
+
+                  <div class="field-group">
+                    <label>LOCAL NA RESIDÊNCIA</label>
+                    <input
+                      v-model="localResidencia"
+                      type="text"
+                      class="input-soft"
+                      placeholder="Suíte Master"
+                    />
+                  </div>
                 </div>
 
                 <div class="field-group">
@@ -744,111 +564,6 @@ async function validarMedicao() {
           </div>
         </footer>
       </form>
-
-      <!-- Especificações técnicas de um item -->
-      <Teleport to="body">
-        <div v-if="itemAtual && itemEditando !== null" class="modal-overlay" @keydown.esc="fecharItem">
-          <div class="modal-card" role="dialog" aria-modal="true" :aria-label="`Item ${itemEditando + 1}`">
-            <div class="modal-header">
-              <div>
-                <h2>Item {{ itemEditando + 1 }}</h2>
-                <p>de {{ itens.length }} · especificações técnicas</p>
-              </div>
-              <button type="button" class="modal-close" aria-label="Fechar" @click="fecharItem">×</button>
-            </div>
-
-            <div class="fields-stack">
-              <div class="field-group">
-                <label for="item-descricao">DESCRIÇÃO DO ITEM *</label>
-                <input
-                  id="item-descricao"
-                  ref="descricaoInputRef"
-                  v-model="itemAtual.descricao"
-                  type="text"
-                  class="input-soft"
-                  :class="{ invalid: tentouSalvarItem && !itemAtual.descricao.trim() }"
-                  placeholder="Ex.: Janela da sala"
-                />
-              </div>
-
-              <div class="two-cols">
-                <div class="field-group">
-                  <label for="item-altura">ALTURA (MM) *</label>
-                  <input
-                    id="item-altura"
-                    v-model.number="itemAtual.alturaMm"
-                    type="number"
-                    min="1"
-                    class="input-soft"
-                    :class="{ invalid: tentouSalvarItem && !(Number(itemAtual.alturaMm) > 0) }"
-                    placeholder="1500"
-                  />
-                </div>
-                <div class="field-group">
-                  <label for="item-largura">LARGURA (MM) *</label>
-                  <input
-                    id="item-largura"
-                    v-model.number="itemAtual.larguraMm"
-                    type="number"
-                    min="1"
-                    class="input-soft"
-                    :class="{ invalid: tentouSalvarItem && !(Number(itemAtual.larguraMm) > 0) }"
-                    placeholder="1200"
-                  />
-                </div>
-              </div>
-
-              <div class="two-cols">
-                <div class="field-group">
-                  <label for="item-tipo">TIPO DE ABERTURA</label>
-                  <div class="select-wrapper">
-                    <select id="item-tipo" v-model="itemAtual.tipoAbertura" class="select-outlined">
-                      <option v-for="tipo in TIPOS_ABERTURA" :key="tipo" :value="tipo">{{ tipo }}</option>
-                    </select>
-                    <svg class="chevron-icon" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
-                    </svg>
-                  </div>
-                </div>
-                <div class="field-group">
-                  <label for="item-lado">LADO DE ABERTURA</label>
-                  <div class="select-wrapper">
-                    <select id="item-lado" v-model="itemAtual.ladoAbertura" class="select-outlined">
-                      <option v-for="lado in LADOS_ABERTURA" :key="lado" :value="lado">{{ lado }}</option>
-                    </select>
-                    <svg class="chevron-icon" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
-                    </svg>
-                  </div>
-                </div>
-              </div>
-
-              <div class="two-cols">
-                <div class="field-group">
-                  <label for="item-fechadura">POSIÇÃO FECHADURA</label>
-                  <input id="item-fechadura" v-model="itemAtual.posicaoFechadura" type="text" class="input-soft" placeholder="Centralizada a 1.10m" />
-                </div>
-                <div class="field-group">
-                  <label for="item-local">LOCAL NA RESIDÊNCIA</label>
-                  <input id="item-local" v-model="itemAtual.localResidencia" type="text" class="input-soft" placeholder="Sala" />
-                </div>
-              </div>
-            </div>
-
-            <p v-if="tentouSalvarItem && !itemCompleto(itemAtual)" class="field-error">
-              Preencha a descrição, a altura e a largura do item.
-            </p>
-
-            <div class="modal-actions">
-              <button type="button" class="btn-cancel" @click="fecharItem">Fechar</button>
-              <button v-if="itemEditando < itens.length - 1" type="button" class="select-file-btn" @click="salvarItem(true)">
-                Salvar e próximo
-              </button>
-              <button type="button" class="btn-validate" @click="salvarItem(false)">Salvar item</button>
-            </div>
-          </div>
-        </div>
-      </Teleport>
     </main>
   </div>
 </template>
@@ -1450,285 +1165,5 @@ async function validarMedicao() {
   .operator-info {
     display: none;
   }
-}
-/* Itens do projeto (seletor "Itens" + cartões) */
-.itens-picker {
-  position: relative;
-}
-
-.itens-btn {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: #FFFFFF;
-  border: 1px solid #E2E8F0;
-  border-radius: 10px;
-  padding: 10px 14px;
-  font-size: 13px;
-  font-weight: 600;
-  font-family: inherit;
-  color: #1E293B;
-  cursor: pointer;
-  transition: 0.15s;
-}
-
-.itens-btn:hover,
-.itens-btn:focus-visible {
-  border-color: #2563EB;
-  box-shadow: 0 0 0 3px #EFF6FF;
-  outline: none;
-}
-
-.itens-btn-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.itens-badge {
-  min-width: 22px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: #DBEAFE;
-  color: #1E3A8A;
-  font-size: 11px;
-  font-weight: 700;
-  text-align: center;
-}
-
-.itens-chevron {
-  color: #64748B;
-  transition: transform 0.15s;
-}
-
-.itens-chevron.open {
-  transform: rotate(180deg);
-}
-
-.itens-menu {
-  position: absolute;
-  z-index: 20;
-  top: calc(100% + 6px);
-  left: 0;
-  right: 0;
-  background: #FFFFFF;
-  border: 1px solid #E2E8F0;
-  border-radius: 12px;
-  padding: 6px;
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
-}
-
-.itens-option {
-  display: block;
-  width: 100%;
-  text-align: left;
-  background: transparent;
-  border: none;
-  border-radius: 8px;
-  padding: 9px 12px;
-  font-size: 13px;
-  font-weight: 600;
-  font-family: inherit;
-  color: #334155;
-  cursor: pointer;
-}
-
-.itens-option:hover {
-  background: #F1F5F9;
-}
-
-.itens-option.active {
-  background: #EFF6FF;
-  color: #1E3A8A;
-}
-
-.itens-mais {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px;
-}
-
-.itens-mais-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.itens-progress {
-  margin: 14px 0 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: #64748B;
-}
-
-.itens-vazio {
-  margin: 12px 0 0;
-  font-size: 12px;
-  color: #94A3B8;
-}
-
-.itens-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 10px;
-  margin-top: 10px;
-}
-
-.item-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-width: 0;
-  text-align: left;
-  background: #F8FAFC;
-  border: 1px solid #E2E8F0;
-  border-radius: 12px;
-  padding: 10px 12px;
-  font-family: inherit;
-  cursor: pointer;
-  transition: 0.15s;
-}
-
-.item-card:hover {
-  border-color: #93C5FD;
-  background: #FFFFFF;
-}
-
-.item-card.done {
-  background: #F0FDF4;
-  border-color: #BBF7D0;
-}
-
-.item-num {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: #E2E8F0;
-  color: #475569;
-  font-size: 12px;
-  font-weight: 700;
-  display: grid;
-  place-items: center;
-}
-
-.item-card.done .item-num {
-  background: #DCFCE7;
-  color: #16A34A;
-}
-
-.item-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.item-info strong {
-  font-size: 13px;
-  color: #1E293B;
-}
-
-.item-info small {
-  font-size: 11px;
-  color: #64748B;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.item-status {
-  flex: none;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: #D97706;
-}
-
-.item-card.done .item-status {
-  color: #16A34A;
-}
-
-.input-soft.invalid {
-  background: #FEF2F2;
-  border-color: #FCA5A5;
-}
-
-.field-error {
-  margin: 12px 0 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: #DC2626;
-}
-
-/* Modal de edição do item */
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgba(15, 23, 42, 0.45);
-}
-
-.modal-card {
-  width: min(560px, 100%);
-  max-height: 92vh;
-  overflow-y: auto;
-  background: #FFFFFF;
-  border-radius: 18px;
-  padding: 24px;
-  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.25);
-}
-
-.modal-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 20px;
-}
-
-.modal-header h2 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-  color: #1E293B;
-}
-
-.modal-header p {
-  margin: 2px 0 0;
-  font-size: 12px;
-  color: #64748B;
-}
-
-.modal-close {
-  background: transparent;
-  border: none;
-  color: #64748B;
-  font-size: 24px;
-  line-height: 1;
-  padding: 2px 8px;
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-.modal-close:hover {
-  background: #F1F5F9;
-}
-
-.modal-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 22px;
 }
 </style>

@@ -4,7 +4,7 @@
 // =====================================================================
 import { getToken, getUsuario, isGestor, logout } from '../utils/auth'
 
-export const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5037/api').replace(/\/+$/, '')
+export const API_URL = (import.meta.env.VITE_API_URL || 'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api').replace(/\/+$/, '')
 
 // ---------------------------------------------------------------------
 // Tipos (espelham os DTOs da API)

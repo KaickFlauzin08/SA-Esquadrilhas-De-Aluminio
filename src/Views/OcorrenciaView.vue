@@ -115,17 +115,17 @@ async function carregarOcorrencias() {
   try {
     const headers = getAuthHeaders()
     const [resOcc, resProj, resOrc, resEq, resUser] = await Promise.all([
-      fetch(`${API_URL}/ocorrencia`, { headers }),
+      fetch(`${API_URL}/ocorrencia`, { headers }).catch(() => null),
       fetch(`${API_URL}/projeto`, { headers }),
       fetch(`${API_URL}/orcamento`, { headers }),
-      fetch(`${API_URL}/equipe`, { headers }),
+      fetch(`${API_URL}/equipe`, { headers }).catch(() => null),
       fetch(`${API_URL}/user`, { headers }),
     ])
 
-    const listaOcc = resOcc.ok ? await resOcc.json() : []
+    const listaOcc = resOcc?.ok ? await resOcc.json() : []
     const listaProj = resProj.ok ? await resProj.json() : []
     const listaOrc = resOrc.ok ? await resOrc.json() : []
-    const listaEq = resEq.ok ? await resEq.json() : []
+    const listaEq = resEq?.ok ? await resEq.json() : []
     const listaUser = resUser.ok ? await resUser.json() : []
 
     const mapaOrc = new Map<number, any>()

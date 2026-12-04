@@ -5,7 +5,7 @@ import { atualizarUsuario, getToken, getUsuario } from '../utils/auth'
 const props = defineProps<{ aberto: boolean }>()
 const emit = defineEmits<{ (e: 'fechar'): void }>()
 
-const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5037/api').replace(/\/+$/, '')
+const API_URL = (import.meta.env.VITE_API_URL || 'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api').replace(/\/+$/, '')
 
 // ---------- dados pessoais ----------
 const nome = ref('')
