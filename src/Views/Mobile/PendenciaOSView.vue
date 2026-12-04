@@ -1,7 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { carregarObra, dataBR, notificarSuporte, resolverOcorrencia, type ObraCompleta } from '../../services/api'
+import IconeMobile from '../../Components/IconeMobile.vue'
+import './mobile.css'
+import {
+  carregarObra,
+  dataBR,
+  dataHoraBR,
+  notificarSuporte,
+  protocolo,
+  resolverOcorrencia,
+  type ObraCompleta,
+} from '../../services/api'
+import { isGestor } from '../../utils/auth'
 
 const router = useRouter()
 const route = useRoute()
@@ -13,9 +24,16 @@ const trabalhando = ref(false)
 const erro = ref('')
 const aviso = ref('')
 const solucao = ref('')
+const mostrarDetalhes = ref(false)
+const gestor = isGestor()
 
-const pendencias = computed(() => obra.value?.abertas ?? [])
-const suporteJaChamado = computed(() => pendencias.value.some((o) => o.titulo.startsWith('Suporte solicitado')))
+const ehSuporte = (titulo: string) => titulo.startsWith('Suporte solicitado')
+
+// Problemas reais primeiro; chamados de suporte por último
+const pendencias = computed(() =>
+  [...(obra.value?.abertas ?? [])].sort((a, b) => Number(ehSuporte(a.titulo)) - Number(ehSuporte(b.titulo))),
+)
+const suporteJaChamado = computed(() => pendencias.value.some((o) => ehSuporte(o.titulo)))
 
 async function carregar() {
   carregando.value = true
@@ -29,6 +47,7 @@ async function carregar() {
   }
 }
 
+// Só o gestor encerra a pendência (o técnico aguarda a resolução)
 async function resolver(ocorrenciaId: number) {
   trabalhando.value = true
   erro.value = ''
@@ -46,7 +65,7 @@ async function resolver(ocorrenciaId: number) {
 }
 
 async function notificar() {
-  const principal = pendencias.value.find((o) => !o.titulo.startsWith('Suporte solicitado'))
+  const principal = pendencias.value.find((o) => !ehSuporte(o.titulo))
   trabalhando.value = true
   erro.value = ''
   aviso.value = ''
@@ -70,8 +89,8 @@ onMounted(carregar)
       <div class="topline">
         <button class="back" type="button" aria-label="Voltar" @click="router.push('/agenda')">‹</button>
         <div>
-          <h1>Pendência da OS</h1>
-          <p>Acompanhamento de pendência</p>
+          <h1>Finalização de Obra</h1>
+          <p>OS #{{ id }} · Aguardando pendência</p>
         </div>
       </div>
     </header>
@@ -84,41 +103,67 @@ onMounted(carregar)
       </div>
 
       <template v-else>
-        <div class="card" style="text-align:center;padding:24px 16px">
-          <div style="font-size:38px">{{ pendencias.length ? '⌛' : '✓' }}</div>
-          <h2>{{ pendencias.length ? 'Aguardando resolução' : 'Sem pendências' }}</h2>
-          <span class="pill" :class="pendencias.length ? 'pill-warn' : ''">{{ pendencias.length ? 'Pendente' : 'Tudo certo' }}</span>
+        <div class="m-hero">
+          <div class="m-hero-icon" :class="pendencias.length ? 'm-hero-wait' : 'm-hero-ok'">
+            <IconeMobile :nome="pendencias.length ? 'hourglass' : 'check'" :tamanho="28" />
+          </div>
+          <div class="m-hero-title">{{ pendencias.length ? 'Aguardando Resolução' : 'Sem pendências' }}</div>
+          <div class="m-caption">{{ pendencias.length ? 'Pendente' : 'Tudo certo' }}</div>
         </div>
 
         <div v-if="erro" class="erro">{{ erro }}</div>
         <div v-if="aviso" class="notice success" style="margin-bottom:13px">{{ aviso }}</div>
 
         <div class="card">
-          <div class="row"><span class="eyebrow">Ordem de serviço</span><strong>#{{ id }}</strong></div>
-          <div class="item"><span class="step-icon">♙</span><div><span class="eyebrow">Cliente</span><br /><strong>{{ obra.orcamento?.nomeCliente ?? `Obra #${id}` }}</strong></div></div>
+          <div class="m-line"><span>Ordem de Serviço</span><strong>{{ protocolo(obra.projeto) }}</strong></div>
 
-          <div v-for="p in pendencias" :key="p.id" class="notice" style="margin-top:14px">
-            <strong>{{ p.titulo }}</strong>
-            <span class="muted"> · {{ p.severidade }} · {{ dataBR(p.dataAbertura) }}</span><br />
-            {{ p.descricao }}
-            <img v-if="p.fotoUrl" :src="p.fotoUrl" alt="Foto da ocorrência" style="width:100%;border-radius:11px;margin-top:8px" />
-            <button class="secondary" :disabled="trabalhando" @click="resolver(p.id)">Marcar como resolvida</button>
+          <div class="m-info">
+            <span class="m-info-ico"><IconeMobile nome="user" :tamanho="17" /></span>
+            <div>
+              <div class="m-label">Cliente</div>
+              <div class="m-value">{{ obra.orcamento?.nomeCliente ?? `Obra #${id}` }}</div>
+            </div>
           </div>
 
-          <template v-if="pendencias.length">
-            <label for="solucao">Solução aplicada (opcional)</label>
-            <textarea id="solucao" class="field" style="min-height:70px" v-model="solucao" placeholder="Descreva o que foi feito para resolver..."></textarea>
+          <div v-if="pendencias[0]" class="m-info">
+            <span class="m-info-ico"><IconeMobile nome="calendar" :tamanho="17" /></span>
+            <div>
+              <div class="m-label">Data e hora</div>
+              <div class="m-value">{{ dataHoraBR(pendencias[0].dataAbertura) }}</div>
+            </div>
+          </div>
+
+          <div v-for="p in pendencias" :key="p.id" class="m-motivo">
+            <div class="m-motivo-title"><IconeMobile nome="info" :tamanho="14" /> Motivo da pendência</div>
+            <strong>{{ p.titulo }}</strong><br />
+            {{ p.descricao }}
+          </div>
+
+          <template v-if="mostrarDetalhes">
+          <div v-for="p in pendencias" :key="`d-${p.id}`" class="m-detail">
+            <div><strong>{{ p.titulo }}</strong> · Gravidade: {{ p.severidade }} · Aberta em {{ dataBR(p.dataAbertura) }}</div>
+            <img v-if="p.fotoUrl" :src="p.fotoUrl" alt="Foto da ocorrência" />
+            <template v-if="gestor">
+              <textarea class="field" style="min-height:64px;margin-top:10px" v-model="solucao" placeholder="Solução aplicada (opcional)"></textarea>
+              <button class="m-btn m-btn-white" :disabled="trabalhando" @click="resolver(p.id)">Marcar como resolvida</button>
+            </template>
+          </div>
           </template>
         </div>
 
-        <div class="actions">
-          <button class="primary" @click="router.push({ name: pendencias.length ? 'DetalhesOS' : 'ExecucaoOS', params: { id } })">
-            {{ pendencias.length ? '⌕ Ver detalhes da OS' : '▶ Continuar execução' }}
+        <div class="m-bar">
+          <template v-if="pendencias.length">
+            <button class="m-btn m-btn-blue" @click="mostrarDetalhes = !mostrarDetalhes">
+              <IconeMobile nome="search" :tamanho="16" /> {{ mostrarDetalhes ? 'Ocultar Detalhes' : 'Ver Detalhes da Pendência' }}
+            </button>
+            <button class="m-btn m-btn-white" :disabled="trabalhando || suporteJaChamado" @click="notificar">
+              <IconeMobile nome="headset" :tamanho="16" /> {{ suporteJaChamado ? 'Suporte já notificado' : 'Notificar Suporte' }}
+            </button>
+          </template>
+          <button v-else class="m-btn m-btn-blue" @click="router.push({ name: 'ExecucaoOS', params: { id } })">Continuar execução</button>
+          <button class="m-btn m-btn-link m-link" @click="router.push('/agenda')">
+            <IconeMobile nome="help" :tamanho="15" /> Voltar para Agenda
           </button>
-          <button v-if="pendencias.length" class="secondary" :disabled="trabalhando || suporteJaChamado" @click="notificar">
-            {{ suporteJaChamado ? '♧ Suporte já notificado' : '♧ Notificar suporte' }}
-          </button>
-          <button class="secondary" @click="router.push('/agenda')">Voltar para agenda</button>
         </div>
       </template>
     </section>

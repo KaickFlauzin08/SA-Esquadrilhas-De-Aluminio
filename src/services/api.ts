@@ -57,6 +57,13 @@ export interface RegistroObra {
   dataRegistro: string
   etapaProcesso: string
   descricao: string
+  fotoUrl: string | null
+}
+
+/** Foto (e descrição) de uma etapa da obra: INICIO, ANDAMENTO ou CONCLUIDO */
+export interface FotoEtapa {
+  foto: string | null
+  descricao: string
 }
 
 export interface Ocorrencia {
@@ -92,8 +99,9 @@ export interface ObraCompleta {
   liberacao: Liberacao | null
   registros: RegistroObra[]
   abertas: Ocorrencia[] // ocorrências ainda não resolvidas
-  bloqueada: boolean // existe ocorrência aberta que bloqueia a obra
+  bloqueada: boolean // há ocorrência aberta: a obra não pode ser finalizada até ser resolvida
   instalados: number[] // ids dos itens já marcados como instalados
+  fotosEtapa: Record<string, FotoEtapa> // fotos das etapas, por etapa
 }
 
 // ---------------------------------------------------------------------
@@ -166,6 +174,23 @@ export function dataBR(iso: string | null | undefined): string {
   return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('pt-BR')
 }
 
+/** Ex.: #ORD-2026-001 (mesmo formato do painel web) */
+export function protocolo(projeto: Projeto): string {
+  const ano = new Date(projeto.dataInicioContrato).getFullYear()
+  const anoValido = Number.isNaN(ano) ? new Date().getFullYear() : ano
+  return `#ORD-${anoValido}-${String(projeto.id).padStart(3, '0')}`
+}
+
+/** Ex.: 24 de outubro, 14:30h */
+export function dataHoraBR(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  const dia = d.toLocaleDateString('pt-BR', { day: 'numeric', month: 'long' })
+  const hora = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+  return `${dia}, ${hora}h`
+}
+
 // ---------------------------------------------------------------------
 // Agenda
 // ---------------------------------------------------------------------
@@ -179,7 +204,7 @@ export async function listarObras(): Promise<Obra[]> {
   ])
 
   const orcamentoPorId = new Map(orcamentos.map((o) => [o.id, o]))
-  const bloqueados = new Set(abertas.filter((o) => o.bloqueiaObra).map((o) => o.projetoId))
+  const bloqueados = new Set(abertas.map((o) => o.projetoId)) // ocorrência aberta = pendência
 
   return projetos
     .filter((p) => isGestor() || p.tecnicoId === usuario?.id) // técnico só vê as dele
@@ -206,6 +231,7 @@ export async function listarObras(): Promise<Obra[]> {
 // Dados completos de uma obra
 // ---------------------------------------------------------------------
 const PADRAO_ITEM = /^Item instalado #(\d+):/
+const PADRAO_FOTO = /^Foto etapa (INICIO|ANDAMENTO|CONCLUIDO):\s*([\s\S]*)$/
 
 export async function carregarObra(projetoId: number): Promise<ObraCompleta> {
   const projetos = await request<Projeto[]>('/Projeto')
@@ -233,6 +259,12 @@ export async function carregarObra(projetoId: number): Promise<ObraCompleta> {
     .filter((n): n is string => n !== undefined)
     .map(Number)
 
+  const fotosEtapa: Record<string, FotoEtapa> = {}
+  for (const r of [...registrosDaObra].sort((a, b) => a.id - b.id)) {
+    const m = PADRAO_FOTO.exec(r.descricao ?? '')
+    if (m?.[1]) fotosEtapa[m[1]] = { foto: r.fotoUrl ?? null, descricao: m[2] ?? '' }
+  }
+
   return {
     projeto,
     orcamento: orcamentos.find((o) => o.id === projeto.orcamentoId) ?? null,
@@ -240,15 +272,16 @@ export async function carregarObra(projetoId: number): Promise<ObraCompleta> {
     liberacao,
     registros: registrosDaObra,
     abertas,
-    bloqueada: abertas.some((o) => o.bloqueiaObra),
+    bloqueada: abertas.length > 0,
     instalados,
+    fotosEtapa,
   }
 }
 
 // ---------------------------------------------------------------------
 // Ações (tudo grava no banco)
 // ---------------------------------------------------------------------
-function registrar(projetoId: number, etapa: string, descricao: string): Promise<unknown> {
+function registrar(projetoId: number, etapa: string, descricao: string, fotoUrl: string | null = null): Promise<unknown> {
   return request('/RegistroObra/cadastrar', {
     method: 'POST',
     body: {
@@ -257,7 +290,7 @@ function registrar(projetoId: number, etapa: string, descricao: string): Promise
       etapaProcesso: etapa,
       tipoOcorrencia: 'NENHUMA',
       descricao,
-      fotoUrl: null,
+      fotoUrl,
       resolvido: true,
     },
   })
@@ -272,6 +305,11 @@ export async function iniciarExecucao(projeto: Projeto): Promise<void> {
 
 export function marcarItemInstalado(projetoId: number, item: ItemOrcamento): Promise<unknown> {
   return registrar(projetoId, 'EM_INSTALACAO', `Item instalado #${item.id}: ${item.descricaoItem}`)
+}
+
+/** Grava a foto/descrição de uma etapa (INICIO, ANDAMENTO, CONCLUIDO) sem alterar o status da obra */
+export function salvarFotoEtapa(projetoId: number, etapa: string, foto: string | null, descricao: string): Promise<unknown> {
+  return registrar(projetoId, 'EM_INSTALACAO', `Foto etapa ${etapa}: ${descricao}`.trim(), foto)
 }
 
 export interface NovaOcorrencia {

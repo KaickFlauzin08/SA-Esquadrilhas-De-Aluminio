@@ -29,7 +29,6 @@ const prazoTexto = computed(() => {
 // Texto e estado do botão principal, conforme a situação da obra
 const acao = computed(() => {
   if (status.value === 'CONCLUIDO') return { texto: 'Serviço concluído', ativo: false }
-  if (obra.value?.bloqueada) return { texto: 'Obra bloqueada por pendência', ativo: false }
   if (status.value === 'EM_INSTALACAO') return { texto: '▶ Continuar execução', ativo: true }
   if (status.value === 'LIBERADO') return { texto: '▶ Iniciar execução', ativo: true }
   return { texto: 'Aguardando liberação', ativo: false }
@@ -86,7 +85,7 @@ onMounted(carregar)
         </div>
 
         <div v-if="obra.bloqueada" class="notice warning" style="margin-bottom:13px">
-          <strong>Esta obra está bloqueada por uma ocorrência em aberto.</strong>
+          <strong>Há uma ocorrência em aberto. A obra só poderá ser finalizada depois que ela for resolvida.</strong>
           <button class="secondary" @click="router.push({ name: 'PendenciaOS', params: { id } })">Ver pendência</button>
         </div>
 
