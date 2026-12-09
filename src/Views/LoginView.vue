@@ -15,7 +15,7 @@ const erro = ref('')
 const mostrarSuporte = ref(false)
 
 // Endereço da API (se existir VITE_API_URL no .env, ele tem prioridade)
-const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5037/api').replace(/\/+$/, '')
+const API_URL = (import.meta.env.VITE_API_URL || 'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api').replace(/\/+$/, '')
 
 const stats = [
   { valor: '142', rotulo: 'Projetos ativos' },

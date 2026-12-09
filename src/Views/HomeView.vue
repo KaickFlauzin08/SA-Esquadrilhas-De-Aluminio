@@ -5,8 +5,8 @@ import Sidebar from '../Components/Sidebar.vue'
 import { getToken, getUsuario } from '../utils/auth'
 import UserMenu from '../Components/UserMenu.vue'
 
-type TabCategory = 'Todos' | 'Medição' | 'Produção' | 'Liberação' | 'Instalação'
-type StatusKey = 'medicao' | 'producao' | 'instalacao' | 'concluido' | 'liberacao'
+type StatusKey = 'medicao' | 'producao' | 'liberacao' | 'instalacao' | 'concluido'
+type TabFilter = 'todos' | StatusKey
 
 interface ProjetoApi {
   id: number
@@ -31,18 +31,32 @@ interface OrcamentoApi {
   status: string
 }
 
+interface EtapaChecklist {
+  codigo: string
+  numero: number
+  titulo: string
+  descricaoCurta: string
+  botaoConcluir: string
+  proximaEtapa: string | null
+}
+
 interface Order {
   id: string
   rawId: number
+  orcamentoId: number
   initials: string
   client: string
   obra: string
-  category: Exclude<TabCategory, 'Todos'>
   statusKey: StatusKey
-  statusLabel: string
+  statusApi: string
+  etapaNumero: number
+  etapaTitulo: string
   cycleText: string
   progress: number
   diasRestantes: number
+  prazoEntrega: string
+  valor: number
+  bloqueado: boolean
 }
 
 interface CriticalAlert {
@@ -54,26 +68,105 @@ interface CriticalAlert {
   dotColor: string
 }
 
+/* ---------- Etapas do Projeto ---------- */
+const ETAPAS: EtapaChecklist[] = [
+  {
+    codigo: 'AGUARDANDO_MEDICAO',
+    numero: 1,
+    titulo: 'Medição Final',
+    descricaoCurta: 'Conferência técnica dos vãos na obra',
+    botaoConcluir: 'Concluir Medição Final',
+    proximaEtapa: 'EM_PRODUCAO',
+  },
+  {
+    codigo: 'EM_PRODUCAO',
+    numero: 2,
+    titulo: 'Produção',
+    descricaoCurta: 'Corte, usinagem e montagem na fábrica',
+    botaoConcluir: 'Concluir Produção',
+    proximaEtapa: 'LIBERADO',
+  },
+  {
+    codigo: 'LIBERADO',
+    numero: 3,
+    titulo: 'Expedição',
+    descricaoCurta: 'Checklist validado e liberado para entrega',
+    botaoConcluir: 'Iniciar Instalação em Campo',
+    proximaEtapa: 'EM_INSTALACAO',
+  },
+  {
+    codigo: 'EM_INSTALACAO',
+    numero: 4,
+    titulo: 'Instalação',
+    descricaoCurta: 'Montagem e acabamento na residência',
+    botaoConcluir: 'Concluir Obra (Finalizar)',
+    proximaEtapa: 'CONCLUIDO',
+  },
+  {
+    codigo: 'CONCLUIDO',
+    numero: 5,
+    titulo: 'Concluído',
+    descricaoCurta: 'Obra entregue e validada no painel do Gestor',
+    botaoConcluir: '',
+    proximaEtapa: null,
+  },
+]
+
 const router = useRouter()
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5037/api'
+const API_URL =
+  import.meta.env.VITE_API_URL ||
+  'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api'
 
 const usuarioLogado = getUsuario()
-
 const nomeUsuario = computed(() => usuarioLogado?.nome || 'Usuário')
-
-
 
 function aoNavegar(menu: string) {
   console.log('Menu selecionado:', menu)
 }
 
 const searchQuery = ref<string>('')
-const activeTab = ref<TabCategory>('Todos')
+const activeTab = ref<TabFilter>('todos')
 const currentPage = ref<number>(1)
 const pageSize = 6
 const showModal = ref<boolean>(false)
 const salvandoPedido = ref<boolean>(false)
 const carregando = ref<boolean>(false)
+
+/* ---------- Modal de Etapas / Detalhes do Pedido ---------- */
+const pedidoSelecionado = ref<Order | null>(null)
+const itensOrcamento = ref<any[]>([])
+const salvandoEtapa = ref<boolean>(false)
+const observacaoEtapa = ref<string>('')
+
+function indiceEtapa(codigo: string): number {
+  const s = (codigo || '').toUpperCase()
+  const idx = ETAPAS.findIndex((e) => e.codigo === s)
+  if (idx >= 0) return idx
+  if (s.includes('PRODU')) return 1
+  if (s.includes('LIBER') || s.includes('EXPED')) return 2
+  if (s.includes('INSTAL')) return 3
+  if (s.includes('CONCLU') || s.includes('FINAL')) return 4
+  return 0
+}
+
+function obterEtapaPorCodigo(codigo: string): EtapaChecklist {
+  return ETAPAS[indiceEtapa(codigo)]!
+}
+
+function etapaFeita(idx: number, codigoStatus: string): boolean {
+  return idx < indiceEtapa(codigoStatus) || codigoStatus === 'CONCLUIDO'
+}
+
+function etapaAtiva(idx: number, codigoStatus: string): boolean {
+  return idx === indiceEtapa(codigoStatus) && codigoStatus !== 'CONCLUIDO'
+}
+
+const etapaIdx = computed(() =>
+  indiceEtapa(pedidoSelecionado.value?.statusApi || 'AGUARDANDO_MEDICAO')
+)
+const etapaAtualObj = computed<EtapaChecklist>(() => ETAPAS[etapaIdx.value]!)
+const obraConcluida = computed(() => pedidoSelecionado.value?.statusApi === 'CONCLUIDO')
+const pedidoBloqueado = computed(() => pedidoSelecionado.value?.bloqueado ?? false)
 
 // Campos do modal (compatíveis com CriarOrcamentoDto)
 const novoPedido = ref({
@@ -83,7 +176,15 @@ const novoPedido = ref({
   prazoDias: 45,
 })
 
-const tabs: TabCategory[] = ['Todos', 'Medição', 'Produção', 'Liberação', 'Instalação']
+// Abas coerentes com as 5 etapas
+const tabs = computed<{ key: TabFilter; label: string; count?: number }[]>(() => [
+  { key: 'todos', label: 'Todos' },
+  { key: 'medicao', label: ETAPAS[0]!.titulo, count: qtdMedicao.value },
+  { key: 'producao', label: ETAPAS[1]!.titulo, count: qtdProducao.value },
+  { key: 'liberacao', label: ETAPAS[2]!.titulo, count: qtdExpedicao.value },
+  { key: 'instalacao', label: ETAPAS[3]!.titulo, count: qtdInstalacao.value },
+  { key: 'concluido', label: ETAPAS[4]!.titulo, count: qtdConcluido.value },
+])
 
 const orders = ref<Order[]>([])
 const totalOrcamentos = ref<number>(0)
@@ -92,9 +193,10 @@ const totalOrcamentos = ref<number>(0)
 const totalPedidos = computed(() => orders.value.length)
 const qtdMedicao = computed(() => orders.value.filter((o) => o.statusKey === 'medicao').length)
 const qtdProducao = computed(() => orders.value.filter((o) => o.statusKey === 'producao').length)
-const qtdProntoInstalacao = computed(
-  () => orders.value.filter((o) => o.statusKey === 'liberacao' || o.statusKey === 'instalacao').length
-)
+const qtdExpedicao = computed(() => orders.value.filter((o) => o.statusKey === 'liberacao').length)
+const qtdInstalacao = computed(() => orders.value.filter((o) => o.statusKey === 'instalacao').length)
+const qtdConcluido = computed(() => orders.value.filter((o) => o.statusKey === 'concluido').length)
+const qtdProntoInstalacao = computed(() => qtdExpedicao.value + qtdInstalacao.value)
 
 // Prazos Críticos reais (projetos com >= 80% do ciclo consumido e não concluídos)
 const criticalAlerts = computed<CriticalAlert[]>(() => {
@@ -104,16 +206,21 @@ const criticalAlerts = computed<CriticalAlert[]>(() => {
     .slice(0, 3)
     .map((o) => ({
       id: o.id,
-      days: o.diasRestantes < 0 ? `${Math.abs(o.diasRestantes)}d atrasado` : `${o.cycleText.replace('Dia ', '')} dias`,
+      days:
+        o.diasRestantes < 0
+          ? `${Math.abs(o.diasRestantes)}d atrasado`
+          : `${o.cycleText.replace('Dia ', '')} dias`,
       urgent: o.progress >= 90 || o.diasRestantes <= 3,
       project: o.client,
-      note: o.statusLabel,
+      note: `Etapa ${o.etapaNumero} • ${o.etapaTitulo}`,
       dotColor:
         o.statusKey === 'instalacao'
           ? '#9333EA'
-          : o.statusKey === 'producao'
-            ? '#2563EB'
-            : '#EAB308',
+          : o.statusKey === 'liberacao'
+            ? '#4F46E5'
+            : o.statusKey === 'producao'
+              ? '#2563EB'
+              : '#EAB308',
     }))
 })
 
@@ -128,26 +235,13 @@ function gerarIniciais(nome: string): string {
   )
 }
 
-function mapearStatusProducao(status: string): {
-  category: Exclude<TabCategory, 'Todos'>
-  statusKey: StatusKey
-  statusLabel: string
-} {
-  const s = (status || '').toUpperCase()
-
-  if (s.includes('PRODU')) {
-    return { category: 'Produção', statusKey: 'producao', statusLabel: 'EM PRODUÇÃO' }
-  }
-  if (s.includes('INSTAL')) {
-    return { category: 'Instalação', statusKey: 'instalacao', statusLabel: 'EM INSTALAÇÃO' }
-  }
-  if (s.includes('LIBER')) {
-    return { category: 'Liberação', statusKey: 'liberacao', statusLabel: 'LIBERADO P/ INSTALAÇÃO' }
-  }
-  if (s.includes('CONCLU') || s.includes('FINAL')) {
-    return { category: 'Liberação', statusKey: 'concluido', statusLabel: 'CONCLUÍDO' }
-  }
-  return { category: 'Medição', statusKey: 'medicao', statusLabel: 'AGUARDANDO MEDIÇÃO' }
+function mapearStatusKey(codigo: string): StatusKey {
+  const idx = indiceEtapa(codigo)
+  if (idx === 1) return 'producao'
+  if (idx === 2) return 'liberacao'
+  if (idx === 3) return 'instalacao'
+  if (idx === 4) return 'concluido'
+  return 'medicao'
 }
 
 function calcularCiclo(inicioIso: string, fimIso?: string | null, concluido?: boolean) {
@@ -176,6 +270,13 @@ function calcularCiclo(inicioIso: string, fimIso?: string | null, concluido?: bo
   }
 }
 
+const moeda = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' })
+function formatarData(iso: string) {
+  if (!iso) return '—'
+  const [a, m, d] = iso.split('-')
+  return `${d}/${m}/${a}`
+}
+
 async function carregarDashboard() {
   carregando.value = true
   try {
@@ -183,17 +284,18 @@ async function carregarDashboard() {
       Authorization: `Bearer ${getToken()}`,
     }
 
-    const [resProjetos, resOrcamentos] = await Promise.all([
+    const [resProjetos, resOrcamentos, resRegistros] = await Promise.all([
       fetch(`${API_URL}/projeto`, { headers }),
       fetch(`${API_URL}/orcamento`, { headers }),
+      fetch(`${API_URL}/registroobra`, { headers }),
     ])
 
     const projetos: ProjetoApi[] = resProjetos.ok ? await resProjetos.json() : []
     const orcamentos: OrcamentoApi[] = resOrcamentos.ok ? await resOrcamentos.json() : []
+    const listaRegistros: any[] = resRegistros.ok ? await resRegistros.json() : []
 
     totalOrcamentos.value = orcamentos.length
 
-    // Mapeia orçamentos por ID para pegar o NomeCliente e EnderecoObra de cada projeto
     const mapaOrcamentos = new Map<number, OrcamentoApi>()
     for (const orc of orcamentos) {
       mapaOrcamentos.set(orc.id, orc)
@@ -203,25 +305,31 @@ async function carregarDashboard() {
       .map((proj) => {
         const orc = mapaOrcamentos.get(proj.orcamentoId)
         const nomeCliente = orc?.nomeCliente || `Orçamento #${proj.orcamentoId}`
-        const statusInfo = mapearStatusProducao(proj.statusProducao)
+        const etapa = obterEtapaPorCodigo(proj.statusProducao || 'AGUARDANDO_MEDICAO')
+        const statusKey = mapearStatusKey(etapa.codigo)
         const ciclo = calcularCiclo(
           proj.dataInicioContrato,
           proj.prazoFinalEntrega || orc?.prazoEstimado,
-          statusInfo.statusKey === 'concluido'
+          statusKey === 'concluido'
         )
 
         return {
           id: `#ORD-${proj.id}`,
           rawId: proj.id,
+          orcamentoId: proj.orcamentoId,
           initials: gerarIniciais(nomeCliente),
           client: nomeCliente,
           obra: orc?.enderecoObra || '',
-          category: statusInfo.category,
-          statusKey: statusInfo.statusKey,
-          statusLabel: statusInfo.statusLabel,
+          statusKey,
+          statusApi: etapa.codigo,
+          etapaNumero: etapa.numero,
+          etapaTitulo: etapa.titulo,
           cycleText: ciclo.cycleText,
           progress: ciclo.progress,
           diasRestantes: ciclo.diasRestantes,
+          prazoEntrega: (proj.prazoFinalEntrega || orc?.prazoEstimado || '').slice(0, 10),
+          valor: Number(orc?.valorTotal || 0),
+          bloqueado: listaRegistros.some((r: any) => r.projetoId === proj.id && !r.resolvido),
         }
       })
       .sort((a, b) => b.rawId - a.rawId)
@@ -232,16 +340,84 @@ async function carregarDashboard() {
   }
 }
 
+/* ---------- Abrir Modal de Etapas do Pedido ---------- */
+async function abrirEtapasPedido(order: Order) {
+  pedidoSelecionado.value = order
+  itensOrcamento.value = []
+  observacaoEtapa.value = ''
+
+  try {
+    const res = await fetch(`${API_URL}/orcamento/${order.orcamentoId}/itens`, {
+      headers: { Authorization: `Bearer ${getToken()}` },
+    })
+    if (res.ok) {
+      itensOrcamento.value = await res.json()
+    }
+  } catch (err) {
+    console.error('Erro ao buscar itens do orçamento:', err)
+  }
+}
+
+/* ---------- Concluir Etapa Atual (Sincroniza com Projeto e RegistroObra) ---------- */
+async function concluirEtapaAtual() {
+  const p = pedidoSelecionado.value
+  const etapa = etapaAtualObj.value
+  if (!p || !etapa.proximaEtapa || salvandoEtapa.value || p.bloqueado) return
+
+  salvandoEtapa.value = true
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${getToken()}`,
+  }
+
+  try {
+    const payload: Record<string, any> = { statusProducao: etapa.proximaEtapa }
+    if (p.statusApi === 'AGUARDANDO_MEDICAO') payload.dataMedicaoFinal = new Date().toISOString()
+
+    const res = await fetch(`${API_URL}/projeto/${p.rawId}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(payload),
+    })
+    if (!res.ok) throw new Error('Falha ao atualizar etapa na API.')
+
+    const obs = observacaoEtapa.value.trim()
+    await fetch(`${API_URL}/registroobra/cadastrar`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projetoId: p.rawId,
+        usuarioId: usuarioLogado?.id || 1,
+        etapaProcesso: p.statusApi,
+        tipoOcorrencia: 'NENHUMA',
+        descricao: obs
+          ? `${etapa.titulo}: ${obs}`
+          : `Etapa "${etapa.titulo}" concluída por ${nomeUsuario.value}. Status atualizado para ${etapa.proximaEtapa}.`,
+        fotoUrl: '',
+        resolvido: true,
+      }),
+    })
+
+    observacaoEtapa.value = ''
+    await carregarDashboard()
+    pedidoSelecionado.value = orders.value.find((x) => x.rawId === p.rawId) ?? null
+  } catch (err) {
+    console.error('Erro ao concluir etapa:', err)
+  } finally {
+    salvandoEtapa.value = false
+  }
+}
+
 const filteredOrders = computed<Order[]>(() => {
   return orders.value.filter((order) => {
-    const matchesTab = activeTab.value === 'Todos' || order.category === activeTab.value
+    const matchesTab = activeTab.value === 'todos' || order.statusKey === activeTab.value
     const q = searchQuery.value.trim().toLowerCase()
     const matchesQuery =
       !q ||
       order.id.toLowerCase().includes(q) ||
       order.client.toLowerCase().includes(q) ||
       order.obra.toLowerCase().includes(q) ||
-      order.statusLabel.toLowerCase().includes(q)
+      order.etapaTitulo.toLowerCase().includes(q)
     return matchesTab && matchesQuery
   })
 })
@@ -267,7 +443,6 @@ async function addOrder() {
     const prazoEntrega = new Date()
     prazoEntrega.setDate(prazoEntrega.getDate() + (novoPedido.value.prazoDias || 45))
 
-    // 1. Cadastra o orçamento (POST /api/orcamento/cadastrar)
     const resCriar = await fetch(`${API_URL}/orcamento/cadastrar`, {
       method: 'POST',
       headers,
@@ -287,7 +462,6 @@ async function addOrder() {
 
     const criado = await resCriar.json()
 
-    // 2. Aprova o orçamento (PUT /api/orcamento/{id}) -> cria o Projeto automaticamente no backend
     await fetch(`${API_URL}/orcamento/${criado.id}`, {
       method: 'PUT',
       headers,
@@ -338,7 +512,7 @@ onMounted(() => {
             <input
               v-model="searchQuery"
               type="text"
-              placeholder="Buscar pedidos, clientes ou obras..."
+              placeholder="Buscar pedidos, clientes, obras ou etapas..."
               @input="currentPage = 1"
             />
           </div>
@@ -388,9 +562,9 @@ onMounted(() => {
                   <path stroke-linecap="round" stroke-linejoin="round" d="M4 5v14a1 1 0 001 1h14M8 20v-3m4 3v-2m4 2v-3M4 9h3m-3 4h2m-2 4h3" />
                 </svg>
               </div>
-              <span class="pill neutral">Etapa 1</span>
+              <span class="pill neutral">Etapa {{ ETAPAS[0]!.numero }}</span>
             </div>
-            <p class="kpi-label">Aguardando Medição</p>
+            <p class="kpi-label">{{ ETAPAS[0]!.titulo }}</p>
             <p class="kpi-value">{{ qtdMedicao }}</p>
           </div>
 
@@ -402,9 +576,9 @@ onMounted(() => {
                   <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                 </svg>
               </div>
-              <span class="pill neutral">Fábrica</span>
+              <span class="pill neutral">Etapa {{ ETAPAS[1]!.numero }}</span>
             </div>
-            <p class="kpi-label">Em Produção</p>
+            <p class="kpi-label">{{ ETAPAS[1]!.titulo }}</p>
             <p class="kpi-value">{{ qtdProducao }}</p>
           </div>
 
@@ -415,9 +589,9 @@ onMounted(() => {
                   <path d="M20 8h-3V4H3c-1.1 0-2 .9-2 2v11h2c0 1.66 1.34 3 3 3s3-1.34 3-3h6c0 1.66 1.34 3 3 3s3-1.34 3-3h2v-5l-3-4zM6 18.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm13.5-9l1.96 2.5H17V9.5h2.5zm-1.5 9c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z" />
                 </svg>
               </div>
-              <span class="pill green-strong">Campo</span>
+              <span class="pill green-strong">Etapas 3 e 4</span>
             </div>
-            <p class="kpi-label">Pronto / Instalação</p>
+            <p class="kpi-label">{{ ETAPAS[2]!.titulo }} / {{ ETAPAS[3]!.titulo }}</p>
             <p class="kpi-value">{{ qtdProntoInstalacao }}</p>
           </div>
         </section>
@@ -428,18 +602,19 @@ onMounted(() => {
             <div class="table-header">
               <div>
                 <h2 class="section-title">Gestão de Pedidos</h2>
-                <p class="section-subtitle">Acompanhamento do fluxo produtivo</p>
+                <p class="section-subtitle">Acompanhamento das etapas do projeto</p>
               </div>
 
               <div class="tabs-group">
                 <button
                   v-for="tab in tabs"
-                  :key="tab"
+                  :key="tab.key"
                   type="button"
-                  @click="activeTab = tab; currentPage = 1"
-                  :class="['tab-btn', { active: activeTab === tab }]"
+                  @click="activeTab = tab.key; currentPage = 1"
+                  :class="['tab-btn', { active: activeTab === tab.key }]"
                 >
-                  {{ tab }}
+                  <span>{{ tab.label }}</span>
+                  <span v-if="tab.count !== undefined" class="tab-count">{{ tab.count }}</span>
                 </button>
               </div>
             </div>
@@ -450,7 +625,7 @@ onMounted(() => {
                   <tr>
                     <th>ID Pedido</th>
                     <th>Cliente</th>
-                    <th>Status</th>
+                    <th>Etapa / Status</th>
                     <th>Prazo (Ciclo)</th>
                     <th class="text-right">Ações</th>
                   </tr>
@@ -472,8 +647,27 @@ onMounted(() => {
                     </td>
                     <td>
                       <span :class="['status-badge', `status-${order.statusKey}`]">
-                        {{ order.statusLabel }}
+                        Etapa {{ order.etapaNumero }} • {{ order.etapaTitulo }}
                       </span>
+
+                      <!-- Mini stepper das 5 etapas -->
+                      <div
+                        class="mini-stepper"
+                        :title="`Etapa ${order.etapaNumero}/5: ${order.etapaTitulo}`"
+                      >
+                        <span
+                          v-for="(etapa, idx) in ETAPAS"
+                          :key="etapa.codigo"
+                          :class="[
+                            'mini-dot',
+                            {
+                              done: etapaFeita(idx, order.statusApi),
+                              active: etapaAtiva(idx, order.statusApi),
+                            },
+                          ]"
+                          :title="`${etapa.numero}. ${etapa.titulo}`"
+                        ></span>
+                      </div>
                     </td>
                     <td class="progress-cell">
                       <div class="progress-info">
@@ -491,8 +685,8 @@ onMounted(() => {
                       <button
                         type="button"
                         class="dots-btn"
-                        title="Ver detalhes em Projetos"
-                        @click="router.push('/projetos')"
+                        title="Gerenciar etapas do projeto"
+                        @click="abrirEtapasPedido(order)"
                       >
                         <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
                           <path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" />
@@ -612,11 +806,109 @@ onMounted(() => {
                     <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
                   </svg>
                 </div>
-                <strong>4.8</strong>
+                <strong>4.9</strong>
               </div>
             </div>
           </div>
         </section>
+      </div>
+
+      <!-- Modal Etapas do Projeto -->
+      <div v-if="pedidoSelecionado" class="modal-backdrop" @click.self="pedidoSelecionado = null">
+        <div class="modal-box modal-box--wide">
+          <div class="modal-header">
+            <h3>Detalhes {{ pedidoSelecionado.id }} — {{ pedidoSelecionado.client }}</h3>
+            <button type="button" @click="pedidoSelecionado = null">&times;</button>
+          </div>
+
+          <!-- ALERTA: projeto travado por ocorrência -->
+          <div v-if="pedidoBloqueado" class="block-alert" role="alert">
+            <strong>🔒 Projeto travado por ocorrência em aberto</strong>
+            <span>Resolva na tela de Ocorrências para liberar as próximas etapas.</span>
+          </div>
+
+          <!-- ETAPAS DO PROJETO -->
+          <div class="stages-box">
+            <div class="stages-top-bar">
+              <span class="stages-label">ETAPAS DO PROJETO (SINCRONIZADO COM GESTOR)</span>
+              <span class="current-stage-pill">Etapa {{ etapaAtualObj.numero }}: {{ etapaAtualObj.titulo }}</span>
+            </div>
+
+            <div class="stepper-track">
+              <div
+                v-for="(etapa, idx) in ETAPAS"
+                :key="etapa.codigo"
+                :class="[
+                  'step-node',
+                  { done: etapaFeita(idx, pedidoSelecionado.statusApi), active: etapaAtiva(idx, pedidoSelecionado.statusApi) },
+                ]"
+              >
+                <span class="step-circle">
+                  <template v-if="etapaFeita(idx, pedidoSelecionado.statusApi)">✓</template>
+                  <template v-else>{{ etapa.numero }}</template>
+                </span>
+                <span class="step-title">{{ etapa.titulo }}</span>
+              </div>
+            </div>
+
+            <div class="stage-action-bar">
+              <div class="stage-info-text">
+                <strong>{{ etapaAtualObj.titulo }}:</strong>
+                <span>{{ etapaAtualObj.descricaoCurta }}</span>
+              </div>
+
+              <div class="stage-controls">
+                <input
+                  v-if="etapaAtualObj.proximaEtapa"
+                  v-model="observacaoEtapa"
+                  type="text"
+                  class="stage-note-input"
+                  placeholder="Observação rápida para o Gestor (opcional)..."
+                />
+
+                <button
+                  v-if="etapaAtualObj.proximaEtapa"
+                  type="button"
+                  class="btn-complete-stage"
+                  :disabled="salvandoEtapa || pedidoBloqueado"
+                  @click="concluirEtapaAtual"
+                >
+                  <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                  </svg>
+                  <span>
+                    {{
+                      salvandoEtapa
+                        ? 'Salvando...'
+                        : pedidoBloqueado
+                          ? 'Bloqueado por ocorrência'
+                          : etapaAtualObj.botaoConcluir
+                    }}
+                  </span>
+                </button>
+
+                <span v-else-if="obraConcluida" class="completed-tag">✓ Obra 100% Concluída</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-details">
+            <p><strong>Cliente:</strong> {{ pedidoSelecionado.client }}</p>
+            <p><strong>Obra:</strong> {{ pedidoSelecionado.obra || 'Não informada' }}</p>
+            <p><strong>Etapa Atual:</strong> Etapa {{ pedidoSelecionado.etapaNumero }} — {{ pedidoSelecionado.etapaTitulo }}</p>
+            <p><strong>Entrega Prevista:</strong> {{ formatarData(pedidoSelecionado.prazoEntrega) }}</p>
+            <p><strong>Valor Total:</strong> {{ moeda.format(pedidoSelecionado.valor) }}</p>
+
+            <div v-if="itensOrcamento.length" class="itens-box">
+              <strong>Esquadrias / Itens:</strong>
+              <ul>
+                <li v-for="item in itensOrcamento" :key="item.id">
+                  {{ item.quantidade }}x {{ item.descricaoItem }} ({{ item.largura }}x{{ item.altura }}mm - {{ item.tipoAbertura }})
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- Modal Rápido: Cadastrar Projeto (Cria Orçamento + Aprova para gerar Projeto) -->
@@ -770,44 +1062,6 @@ onMounted(() => {
   background: #E2E8F0;
 }
 
-.user-profile {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.user-info {
-  text-align: right;
-}
-
-.user-name {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: #1E293B;
-}
-
-.user-role {
-  margin: 0;
-  font-size: 11px;
-  color: #64748B;
-}
-
-.user-avatar-initials {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: #1E3A8A;
-  color: #FFFFFF;
-  font-size: 13px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid #E2E8F0;
-  user-select: none;
-}
-
 /* Container Geral */
 .dashboard-container {
   max-width: 1440px;
@@ -928,9 +1182,12 @@ onMounted(() => {
 }
 
 .tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   background: transparent;
   border: none;
-  padding: 6px 14px;
+  padding: 6px 12px;
   font-size: 12px;
   font-weight: 500;
   color: #64748B;
@@ -948,6 +1205,20 @@ onMounted(() => {
   color: #1E3A8A;
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.tab-count {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #E2E8F0;
+  color: #475569;
+}
+
+.tab-btn.active .tab-count {
+  background: #DBEAFE;
+  color: #1E3A8A;
 }
 
 .table-scroll {
@@ -1032,6 +1303,24 @@ onMounted(() => {
 .status-instalacao { background: #F3E8FF; color: #7E22CE; }
 .status-concluido { background: #DCFCE7; color: #15803D; }
 .status-liberacao { background: #EEF2FF; color: #4F46E5; }
+
+/* Mini stepper (tabela) */
+.mini-stepper {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 7px;
+}
+
+.mini-dot {
+  width: 18px;
+  height: 5px;
+  border-radius: 999px;
+  background: #e2e8f0;
+}
+
+.mini-dot.done { background: #10b981; }
+.mini-dot.active { background: #1e3a8a; }
 
 .progress-cell {
   min-width: 190px;
@@ -1397,8 +1686,14 @@ onMounted(() => {
   border-radius: 16px;
   width: 100%;
   max-width: 420px;
+  max-height: 92vh;
+  overflow-y: auto;
   padding: 24px;
   box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1);
+}
+
+.modal-box--wide {
+  max-width: 780px;
 }
 
 .modal-header {
@@ -1420,6 +1715,221 @@ onMounted(() => {
   font-size: 22px;
   color: #94A3B8;
   cursor: pointer;
+}
+
+.modal-details {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+  font-size: 13px;
+}
+
+.modal-details p {
+  margin: 0;
+}
+
+.itens-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border-radius: 8px;
+}
+
+.itens-box ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+/* ---------- ETAPAS DO PROJETO ---------- */
+.stages-box {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 16px 18px;
+}
+
+.stages-top-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.stages-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+
+.current-stage-pill {
+  background: #dbeafe;
+  color: #1e3a8a;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+
+.stepper-track {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+}
+
+.step-node {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 9px 10px;
+  text-align: left;
+  color: inherit;
+}
+
+.step-node.done {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.step-node.active {
+  background: #1e3a8a;
+  border-color: #1e3a8a;
+  color: #fff;
+  box-shadow: 0 4px 10px rgba(30, 58, 138, 0.18);
+}
+
+.step-circle {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #e2e8f0;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.step-node.done .step-circle {
+  background: #10b981;
+  color: #fff;
+}
+
+.step-node.active .step-circle {
+  background: #fff;
+  color: #1e3a8a;
+}
+
+.step-title {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.stage-action-bar {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px dashed #cbd5e1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.stage-info-text {
+  font-size: 12px;
+  color: #475569;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.stage-info-text strong {
+  color: #1e293b;
+}
+
+.stage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  justify-content: flex-end;
+}
+
+.stage-note-input {
+  min-width: 220px;
+  flex: 1;
+  max-width: 320px;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: #1e293b;
+  outline: none;
+}
+
+.stage-note-input:focus {
+  border-color: #2563eb;
+}
+
+.btn-complete-stage {
+  background: #10b981;
+  color: #fff;
+  border: none;
+  border-radius: 9px;
+  padding: 9px 16px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 4px 10px rgba(16, 185, 129, 0.22);
+  transition: 0.15s;
+}
+
+.btn-complete-stage:hover:not(:disabled) {
+  background: #059669;
+}
+
+.btn-complete-stage:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.completed-tag {
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 7px 14px;
+  border-radius: 9px;
+}
+
+.block-alert {
+  margin-bottom: 14px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 12px;
+  padding: 12px 16px;
+  font-size: 12px;
+  color: #991b1b;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .modal-fields {
@@ -1491,6 +2001,9 @@ onMounted(() => {
   .middle-grid {
     grid-template-columns: 1fr;
   }
+  .stepper-track {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }
 
 @media (max-width: 768px) {
@@ -1498,8 +2011,8 @@ onMounted(() => {
   .bottom-grid {
     grid-template-columns: 1fr;
   }
-  .user-info {
-    display: none;
+  .stepper-track {
+    grid-template-columns: 1fr;
   }
 }
 </style>

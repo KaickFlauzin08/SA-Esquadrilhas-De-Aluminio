@@ -25,7 +25,7 @@ interface EquipeGrupo {
   membros: EquipeMembroItem[]
 }
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5037/api'
+const API_URL = import.meta.env.VITE_API_URL || 'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api'
 const usuarioLogado = getUsuario()
 const nomeUsuario = computed(() => usuarioLogado?.nome || 'Gestor')
 
@@ -77,7 +77,7 @@ async function carregarTudo() {
     const headers = getAuthHeaders()
     const [resUsers, resEquipes] = await Promise.all([
       fetch(`${API_URL}/user`, { headers }),
-      fetch(`${API_URL}/equipe`, { headers }),
+      fetch(`${API_URL}/equipe`, { headers }).catch(() => null),
     ])
 
     const listaUsers: UserTech[] = resUsers.ok ? await resUsers.json() : []
@@ -85,7 +85,7 @@ async function carregarTudo() {
       (u) => u.ativo !== false && (u.perfil || '').toUpperCase() !== 'GESTOR'
     )
 
-    equipes.value = resEquipes.ok ? await resEquipes.json() : []
+    equipes.value = resEquipes?.ok ? await resEquipes.json() : []
   } catch (err) {
     console.error(err)
     mostrarAviso('Erro ao carregar técnicos e equipes.')

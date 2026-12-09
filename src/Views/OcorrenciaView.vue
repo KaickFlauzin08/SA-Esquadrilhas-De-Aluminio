@@ -37,7 +37,7 @@ interface ProjetoOption {
   label: string
 }
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5037/api'
+const API_URL = import.meta.env.VITE_API_URL || 'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api'
 const FALLBACK_IMG =
   'https://images.unsplash.com/photo-1513694203232-719a280e022f?auto=format&fit=crop&w=800&q=80'
 
@@ -115,17 +115,17 @@ async function carregarOcorrencias() {
   try {
     const headers = getAuthHeaders()
     const [resOcc, resProj, resOrc, resEq, resUser] = await Promise.all([
-      fetch(`${API_URL}/ocorrencia`, { headers }),
+      fetch(`${API_URL}/ocorrencia`, { headers }).catch(() => null),
       fetch(`${API_URL}/projeto`, { headers }),
       fetch(`${API_URL}/orcamento`, { headers }),
-      fetch(`${API_URL}/equipe`, { headers }),
+      fetch(`${API_URL}/equipe`, { headers }).catch(() => null),
       fetch(`${API_URL}/user`, { headers }),
     ])
 
-    const listaOcc = resOcc.ok ? await resOcc.json() : []
+    const listaOcc = resOcc?.ok ? await resOcc.json() : []
     const listaProj = resProj.ok ? await resProj.json() : []
     const listaOrc = resOrc.ok ? await resOrc.json() : []
-    const listaEq = resEq.ok ? await resEq.json() : []
+    const listaEq = resEq?.ok ? await resEq.json() : []
     const listaUser = resUser.ok ? await resUser.json() : []
 
     const mapaOrc = new Map<number, any>()

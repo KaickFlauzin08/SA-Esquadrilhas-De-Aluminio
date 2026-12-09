@@ -5,8 +5,8 @@ import Sidebar from '../Components/Sidebar.vue'
 import { getToken, getUsuario } from '../utils/auth'
 import UserMenu from '../Components/UserMenu.vue'
 
-type Status = 'novo' | 'pendente' | 'execucao' | 'concluido'
-type Aba = 'todos' | 'novos' | 'pendencias'
+type StatusKey = 'medicao' | 'producao' | 'liberacao' | 'instalacao' | 'concluido'
+type Aba = 'todos' | 'medicao' | 'producao' | 'liberacao' | 'instalacao'
 
 interface Projeto {
   id: string
@@ -17,11 +17,14 @@ interface Projeto {
   cliente: string
   dataEntrada: string // ISO (yyyy-mm-dd)
   prazoEntrega: string
-  status: Status
+  statusKey: StatusKey
   statusApi: string
+  etapaNumero: number
+  etapaTitulo: string
   valor: number
   tecnicoId: number | null
   tecnicoNome: string
+  bloqueado: boolean
 }
 
 interface UsuarioApi {
@@ -31,10 +34,68 @@ interface UsuarioApi {
   ativo: boolean
 }
 
+interface EtapaChecklist {
+  codigo: string
+  numero: number
+  titulo: string
+  descricaoCurta: string
+  botaoConcluir: string
+  proximaEtapa: string | null
+}
+
+/* ---------- Etapas do Projeto ---------- */
+const ETAPAS: EtapaChecklist[] = [
+  {
+    codigo: 'AGUARDANDO_MEDICAO',
+    numero: 1,
+    titulo: 'Medição Final',
+    descricaoCurta: 'Conferência técnica dos vãos na obra',
+    botaoConcluir: 'Concluir Medição Final',
+    proximaEtapa: 'EM_PRODUCAO',
+  },
+  {
+    codigo: 'EM_PRODUCAO',
+    numero: 2,
+    titulo: 'Produção',
+    descricaoCurta: 'Corte, usinagem e montagem na fábrica',
+    botaoConcluir: 'Concluir Produção',
+    proximaEtapa: 'LIBERADO',
+  },
+  {
+    codigo: 'LIBERADO',
+    numero: 3,
+    titulo: 'Expedição',
+    descricaoCurta: 'Checklist validado e liberado para entrega',
+    botaoConcluir: 'Iniciar Instalação em Campo',
+    proximaEtapa: 'EM_INSTALACAO',
+  },
+  {
+    codigo: 'EM_INSTALACAO',
+    numero: 4,
+    titulo: 'Instalação',
+    descricaoCurta: 'Montagem e acabamento na residência',
+    botaoConcluir: 'Concluir Obra (Finalizar)',
+    proximaEtapa: 'CONCLUIDO',
+  },
+  {
+    codigo: 'CONCLUIDO',
+    numero: 5,
+    titulo: 'Concluído',
+    descricaoCurta: 'Obra entregue e validada no painel do Gestor',
+    botaoConcluir: '',
+    proximaEtapa: null,
+  },
+]
+
+const fluxoStatus = ETAPAS.map((e) => e.codigo)
+
 const router = useRouter()
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5037/api'
+const API_URL =
+  import.meta.env.VITE_API_URL ||
+  'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api'
 const usuarioLogado = getUsuario()
 const isGestor = computed(() => usuarioLogado?.roles?.toUpperCase() === 'GESTOR')
+const nomeUsuario = computed(() => usuarioLogado?.nome || 'Usuário')
 
 const projetos = ref<Projeto[]>([])
 const tecnicos = ref<UsuarioApi[]>([])
@@ -46,27 +107,68 @@ const projetoSelecionado = ref<Projeto | null>(null)
 const itensOrcamento = ref<any[]>([])
 const modalModo = ref<'visualizar' | 'editar' | null>(null)
 const salvandoEdicao = ref(false)
+const salvandoEtapa = ref(false)
+const observacaoEtapa = ref('')
 const formEdicao = ref({
   statusProducao: 'AGUARDANDO_MEDICAO',
   tecnicoId: '' as string | number,
   prazoFinalEntrega: '',
 })
 
-function mapearStatus(statusApi: string): Status {
-  const s = (statusApi || '').toUpperCase()
-  if (s === 'CONCLUIDO' || s === 'FINALIZADO') return 'concluido'
-  if (s.includes('PRODU') || s.includes('INSTAL')) return 'execucao'
-  if (s.includes('PENDEN') || s.includes('LIBER')) return 'pendente'
-  return 'novo' // AGUARDANDO_MEDICAO
+/* ---------- Stepper (usado no modal e na tabela) ---------- */
+const statusExibido = computed<string>(() =>
+  modalModo.value === 'editar'
+    ? formEdicao.value.statusProducao
+    : projetoSelecionado.value?.statusApi || 'AGUARDANDO_MEDICAO'
+)
+
+function indiceEtapa(codigo: string): number {
+  const s = (codigo || '').toUpperCase()
+  const idx = ETAPAS.findIndex((e) => e.codigo === s)
+  if (idx >= 0) return idx
+  if (s.includes('PRODU')) return 1
+  if (s.includes('LIBER') || s.includes('EXPED')) return 2
+  if (s.includes('INSTAL')) return 3
+  if (s.includes('CONCLU') || s.includes('FINAL')) return 4
+  return 0
 }
 
-const fluxoStatus = [
-  'AGUARDANDO_MEDICAO',
-  'EM_PRODUCAO',
-  'LIBERADO',
-  'EM_INSTALACAO',
-  'CONCLUIDO',
-]
+function obterEtapaPorCodigo(codigo: string): EtapaChecklist {
+  return ETAPAS[indiceEtapa(codigo)]!
+}
+
+const etapaIdx = computed(() => indiceEtapa(statusExibido.value))
+const etapaAtualObj = computed<EtapaChecklist>(() => ETAPAS[etapaIdx.value]!)
+const obraConcluida = computed(() => statusExibido.value === 'CONCLUIDO')
+const projetoBloqueado = computed(() => projetoSelecionado.value?.bloqueado ?? false)
+
+function etapaFeita(idx: number, codigoStatus = statusExibido.value) {
+  return idx < indiceEtapa(codigoStatus) || codigoStatus === 'CONCLUIDO'
+}
+function etapaAtiva(idx: number, codigoStatus = statusExibido.value) {
+  return idx === indiceEtapa(codigoStatus) && codigoStatus !== 'CONCLUIDO'
+}
+
+function etapaDesabilitada(idx: number): boolean {
+  if (modalModo.value !== 'editar' || salvandoEdicao.value) return true
+  const p = projetoSelecionado.value
+  if (p?.statusApi === 'CONCLUIDO') return true
+  return !!p?.bloqueado && idx > indiceEtapa(p.statusApi)
+}
+
+function selecionarEtapaEdicao(idx: number) {
+  if (etapaDesabilitada(idx)) return
+  formEdicao.value.statusProducao = ETAPAS[idx]!.codigo
+}
+
+function mapearStatusKey(codigo: string): StatusKey {
+  const idx = indiceEtapa(codigo)
+  if (idx === 1) return 'producao'
+  if (idx === 2) return 'liberacao'
+  if (idx === 3) return 'instalacao'
+  if (idx === 4) return 'concluido'
+  return 'medicao'
+}
 
 async function carregarProjetos() {
   carregando.value = true
@@ -103,21 +205,25 @@ async function carregarProjetos() {
       const tec = p.tecnicoId ? mapaUsers.get(p.tecnicoId) : null
       const dataIso = (p.dataInicioContrato || new Date().toISOString()).slice(0, 10)
       const ano = dataIso.slice(0, 4)
+      const etapa = obterEtapaPorCodigo(p.statusProducao || 'AGUARDANDO_MEDICAO')
 
       return {
         id: `#ESQ-${ano}-${String(p.id).padStart(3, '0')}`,
         rawId: p.id,
         orcamentoId: p.orcamentoId,
         titulo: orc?.enderecoObra || `Obra Orçamento #${p.orcamentoId}`,
-        descricao: `${p.statusProducao.replace('_', ' ')}${tec ? ` • Téc. ${tec.nome}` : ''}`,
+        descricao: `${etapa.descricaoCurta}${tec ? ` • Téc. ${tec.nome}` : ''}`,
         cliente: orc?.nomeCliente || `Cliente #${p.orcamentoId}`,
         dataEntrada: dataIso,
         prazoEntrega: (p.prazoFinalEntrega || orc?.prazoEstimado || '').slice(0, 10),
-        status: mapearStatus(p.statusProducao),
-        statusApi: p.statusProducao,
+        statusKey: mapearStatusKey(etapa.codigo),
+        statusApi: etapa.codigo,
+        etapaNumero: etapa.numero,
+        etapaTitulo: etapa.titulo,
         valor: Number(orc?.valorTotal || 0),
         tecnicoId: p.tecnicoId ?? null,
         tecnicoNome: tec?.nome || 'Não designado',
+        bloqueado: listaRegistros.some((r: any) => r.projetoId === p.id && !r.resolvido),
       }
     })
   } catch (err) {
@@ -129,40 +235,50 @@ async function carregarProjetos() {
 
 /* ---------- Estado da tela ---------- */
 const abaAtiva = ref<Aba>('todos')
-const filtroStatus = ref<'todos' | Status>('todos')
+const filtroStatus = ref<'todos' | StatusKey>('todos')
 const busca = ref('')
 const ordemDesc = ref(true)
 const pagina = ref(1)
 const porPagina = 5
 
-const statusInfo: Record<Status, { label: string; classe: string }> = {
-  novo: { label: 'Novo', classe: 'novo' },
-  pendente: { label: 'Pendente', classe: 'pendente' },
-  execucao: { label: 'Execução', classe: 'execucao' },
-  concluido: { label: 'Concluído', classe: 'concluido' },
-}
-
 /* ---------- Cards de resumo ---------- */
 const contagem = computed(() => {
-  const c = { novo: 0, pendente: 0, execucao: 0, concluido: 0 }
-  for (const p of projetos.value) c[p.status]++
+  const c: Record<StatusKey, number> = {
+    medicao: 0,
+    producao: 0,
+    liberacao: 0,
+    instalacao: 0,
+    concluido: 0,
+  }
+  for (const p of projetos.value) c[p.statusKey]++
   return c
 })
-const totalAtivos = computed(() => contagem.value.novo + contagem.value.pendente + contagem.value.execucao)
+
+const totalPedidos = computed(() => projetos.value.length)
+const qtdExpedicaoInstalacao = computed(
+  () => contagem.value.liberacao + contagem.value.instalacao
+)
 const pad = (n: number) => String(n).padStart(2, '0')
 
 /* ---------- Filtro, busca, ordenação e paginação ---------- */
 const filtrados = computed(() => {
   const termo = busca.value.trim().toLowerCase()
   let lista = projetos.value.filter((p) => {
-    if (abaAtiva.value === 'novos' && p.status !== 'novo') return false
-    if (abaAtiva.value === 'pendencias' && p.status !== 'pendente') return false
-    if (filtroStatus.value !== 'todos' && p.status !== filtroStatus.value) return false
-    if (termo && !`${p.id} ${p.titulo} ${p.descricao} ${p.cliente}`.toLowerCase().includes(termo)) return false
+    if (abaAtiva.value !== 'todos' && p.statusKey !== abaAtiva.value) return false
+    if (filtroStatus.value !== 'todos' && p.statusKey !== filtroStatus.value) return false
+    if (
+      termo &&
+      !`${p.id} ${p.titulo} ${p.descricao} ${p.cliente} ${p.etapaTitulo}`
+        .toLowerCase()
+        .includes(termo)
+    )
+      return false
     return true
   })
   lista = [...lista].sort((a, b) =>
-    ordemDesc.value ? b.dataEntrada.localeCompare(a.dataEntrada) : a.dataEntrada.localeCompare(b.dataEntrada),
+    ordemDesc.value
+      ? b.dataEntrada.localeCompare(a.dataEntrada)
+      : a.dataEntrada.localeCompare(b.dataEntrada)
   )
   return lista
 })
@@ -221,6 +337,7 @@ async function visualizar(p: Projeto) {
   projetoSelecionado.value = p
   modalModo.value = 'visualizar'
   itensOrcamento.value = []
+  observacaoEtapa.value = ''
 
   try {
     const res = await fetch(`${API_URL}/orcamento/${p.orcamentoId}/itens`, {
@@ -255,15 +372,23 @@ async function salvarEdicaoProjeto() {
   }
 
   try {
+    const novoStatus =
+      p.statusApi === 'CONCLUIDO' ? 'CONCLUIDO' : formEdicao.value.statusProducao
+
+    const payload: Record<string, any> = {
+      statusProducao: novoStatus,
+      prazoFinalEntrega: formEdicao.value.prazoFinalEntrega
+        ? new Date(formEdicao.value.prazoFinalEntrega).toISOString()
+        : null,
+    }
+    if (p.statusApi === 'AGUARDANDO_MEDICAO' && novoStatus !== 'AGUARDANDO_MEDICAO') {
+      payload.dataMedicaoFinal = new Date().toISOString()
+    }
+
     await fetch(`${API_URL}/projeto/${p.rawId}`, {
       method: 'PUT',
       headers,
-      body: JSON.stringify({
-        statusProducao: formEdicao.value.statusProducao,
-        prazoFinalEntrega: formEdicao.value.prazoFinalEntrega
-          ? new Date(formEdicao.value.prazoFinalEntrega).toISOString()
-          : null,
-      }),
+      body: JSON.stringify(payload),
     })
 
     if (
@@ -289,26 +414,94 @@ async function salvarEdicaoProjeto() {
   }
 }
 
-async function atualizarStatus(p: Projeto) {
-  const idxAtual = fluxoStatus.indexOf(p.statusApi)
-  const proximoStatus =
-    idxAtual >= 0 && idxAtual < fluxoStatus.length - 1
-      ? fluxoStatus[idxAtual + 1]
-      : 'AGUARDANDO_MEDICAO'
+/* Conclui a etapa atual (botão verde do stepper) e registra no histórico da obra */
+async function concluirEtapaAtual() {
+  const p = projetoSelecionado.value
+  const etapa = etapaAtualObj.value
+  if (!p || !etapa.proximaEtapa || salvandoEtapa.value || p.bloqueado) return
+
+  salvandoEtapa.value = true
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${getToken()}`,
+  }
 
   try {
+    const payload: Record<string, any> = { statusProducao: etapa.proximaEtapa }
+    if (p.statusApi === 'AGUARDANDO_MEDICAO') payload.dataMedicaoFinal = new Date().toISOString()
+
     const res = await fetch(`${API_URL}/projeto/${p.rawId}`, {
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${getToken()}`,
-      },
+      headers,
+      body: JSON.stringify(payload),
+    })
+    if (!res.ok) throw new Error('Falha ao atualizar etapa na API.')
+
+    const obs = observacaoEtapa.value.trim()
+    await fetch(`${API_URL}/registroobra/cadastrar`, {
+      method: 'POST',
+      headers,
       body: JSON.stringify({
-        statusProducao: proximoStatus,
+        projetoId: p.rawId,
+        usuarioId: usuarioLogado?.id || 1,
+        etapaProcesso: p.statusApi,
+        tipoOcorrencia: 'NENHUMA',
+        descricao: obs
+          ? `${etapa.titulo}: ${obs}`
+          : `Etapa "${etapa.titulo}" concluída por ${nomeUsuario.value}. Status atualizado para ${etapa.proximaEtapa}.`,
+        fotoUrl: '',
+        resolvido: true,
       }),
     })
 
+    observacaoEtapa.value = ''
+    await carregarProjetos()
+    projetoSelecionado.value = projetos.value.find((x) => x.rawId === p.rawId) ?? null
+  } catch (err) {
+    console.error('Erro ao concluir etapa:', err)
+  } finally {
+    salvandoEtapa.value = false
+  }
+}
+
+async function atualizarStatus(p: Projeto) {
+  if (p.statusApi === 'CONCLUIDO' || p.bloqueado) return
+
+  const idxAtual = fluxoStatus.indexOf(p.statusApi)
+  if (idxAtual < 0 || idxAtual >= fluxoStatus.length - 1) return
+
+  const etapaAtual = ETAPAS[idxAtual]!
+  const proximoStatus = etapaAtual.proximaEtapa!
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${getToken()}`,
+  }
+
+  try {
+    const payload: Record<string, any> = { statusProducao: proximoStatus }
+    if (p.statusApi === 'AGUARDANDO_MEDICAO') payload.dataMedicaoFinal = new Date().toISOString()
+
+    const res = await fetch(`${API_URL}/projeto/${p.rawId}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(payload),
+    })
+
     if (res.ok) {
+      await fetch(`${API_URL}/registroobra/cadastrar`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projetoId: p.rawId,
+          usuarioId: usuarioLogado?.id || 1,
+          etapaProcesso: p.statusApi,
+          tipoOcorrencia: 'NENHUMA',
+          descricao: `Etapa "${etapaAtual.titulo}" concluída por ${nomeUsuario.value}. Status atualizado para ${proximoStatus}.`,
+          fotoUrl: '',
+          resolvido: true,
+        }),
+      })
+
       await carregarProjetos()
     }
   } catch (err) {
@@ -336,7 +529,7 @@ onMounted(() => {
               <circle cx="11" cy="11" r="8" />
               <line x1="21" y1="21" x2="16.65" y2="16.65" />
             </svg>
-            <input v-model="busca" type="search" placeholder="Buscar projeto ou obra..." />
+            <input v-model="busca" type="search" placeholder="Buscar projeto, cliente ou etapa..." />
           </label>
 
           <button class="bell" type="button" aria-label="Notificações" @click="carregarProjetos" title="Ocorrências em aberto / Atualizar">
@@ -360,29 +553,39 @@ onMounted(() => {
       </header>
 
       <main class="main">
-        <!-- Abas + filtros -->
+        <!-- Abas por Etapa + filtros -->
         <div class="toolbar">
           <div class="tabs" role="tablist">
             <button role="tab" :aria-selected="abaAtiva === 'todos'" :class="{ active: abaAtiva === 'todos' }" @click="abaAtiva = 'todos'">
-              Todos Projetos
+              Todos
             </button>
-            <button role="tab" :aria-selected="abaAtiva === 'novos'" :class="{ active: abaAtiva === 'novos' }" @click="abaAtiva = 'novos'">
-              Novos Projetos
+            <button role="tab" :aria-selected="abaAtiva === 'medicao'" :class="{ active: abaAtiva === 'medicao' }" @click="abaAtiva = 'medicao'">
+              {{ ETAPAS[0]!.titulo }}
+              <span class="tabs__badge tabs__badge--medicao">{{ contagem.medicao }}</span>
             </button>
-            <button role="tab" :aria-selected="abaAtiva === 'pendencias'" :class="{ active: abaAtiva === 'pendencias' }" @click="abaAtiva = 'pendencias'">
-              Pendências
-              <span class="tabs__badge">{{ contagem.pendente }}</span>
+            <button role="tab" :aria-selected="abaAtiva === 'producao'" :class="{ active: abaAtiva === 'producao' }" @click="abaAtiva = 'producao'">
+              {{ ETAPAS[1]!.titulo }}
+              <span class="tabs__badge tabs__badge--producao">{{ contagem.producao }}</span>
+            </button>
+            <button role="tab" :aria-selected="abaAtiva === 'liberacao'" :class="{ active: abaAtiva === 'liberacao' }" @click="abaAtiva = 'liberacao'">
+              {{ ETAPAS[2]!.titulo }}
+              <span class="tabs__badge tabs__badge--liberacao">{{ contagem.liberacao }}</span>
+            </button>
+            <button role="tab" :aria-selected="abaAtiva === 'instalacao'" :class="{ active: abaAtiva === 'instalacao' }" @click="abaAtiva = 'instalacao'">
+              {{ ETAPAS[3]!.titulo }}
+              <span class="tabs__badge tabs__badge--instalacao">{{ contagem.instalacao }}</span>
             </button>
           </div>
 
           <div class="filters">
-            <span class="filters__label">Filtrar por Status:</span>
+            <span class="filters__label">Filtrar por Etapa:</span>
             <select v-model="filtroStatus" class="select">
-              <option value="todos">Todos Status</option>
-              <option value="novo">Novo</option>
-              <option value="pendente">Pendente</option>
-              <option value="execucao">Execução</option>
-              <option value="concluido">Concluído</option>
+              <option value="todos">Todas Etapas</option>
+              <option value="medicao">{{ ETAPAS[0]!.numero }}. {{ ETAPAS[0]!.titulo }}</option>
+              <option value="producao">{{ ETAPAS[1]!.numero }}. {{ ETAPAS[1]!.titulo }}</option>
+              <option value="liberacao">{{ ETAPAS[2]!.numero }}. {{ ETAPAS[2]!.titulo }}</option>
+              <option value="instalacao">{{ ETAPAS[3]!.numero }}. {{ ETAPAS[3]!.titulo }}</option>
+              <option value="concluido">{{ ETAPAS[4]!.numero }}. {{ ETAPAS[4]!.titulo }}</option>
             </select>
             <button
               class="icon-btn icon-btn--bordered"
@@ -409,44 +612,45 @@ onMounted(() => {
               <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M10 3a2 2 0 0 0-2 2v1H4a2 2 0 0 0-2 2v4h20V8a2 2 0 0 0-2-2h-4V5a2 2 0 0 0-2-2h-4zm0 2h4v1h-4V5zM2 14v5a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5h-8v1.5h-4V14H2z" /></svg>
             </span>
             <div>
-              <p class="stat__label">Total Ativos</p>
-              <strong class="stat__value">{{ totalAtivos }}</strong>
+              <p class="stat__label">Total de Projetos</p>
+              <strong class="stat__value">{{ totalPedidos }}</strong>
             </div>
           </article>
 
           <article class="stat">
             <span class="stat__icon stat__icon--yellow">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-                <path d="M3 3v5h5" />
-                <path d="M12 7v5l3 2" />
+              <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 5v14a1 1 0 001 1h14M8 20v-3m4 3v-2m4 2v-3M4 9h3m-3 4h2m-2 4h3" />
               </svg>
             </span>
             <div>
-              <p class="stat__label">Pendentes</p>
-              <strong class="stat__value">{{ pad(contagem.pendente) }}</strong>
+              <p class="stat__label">{{ ETAPAS[0]!.titulo }}</p>
+              <strong class="stat__value">{{ pad(contagem.medicao) }}</strong>
+            </div>
+          </article>
+
+          <article class="stat">
+            <span class="stat__icon stat__icon--indigo">
+              <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+              </svg>
+            </span>
+            <div>
+              <p class="stat__label">{{ ETAPAS[1]!.titulo }}</p>
+              <strong class="stat__value">{{ pad(contagem.producao) }}</strong>
             </div>
           </article>
 
           <article class="stat">
             <span class="stat__icon stat__icon--green">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="3 3.2">
-                <circle cx="12" cy="12" r="8" />
+              <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M20 8h-3V4H3c-1.1 0-2 .9-2 2v11h2c0 1.66 1.34 3 3 3s3-1.34 3-3h6c0 1.66 1.34 3 3 3s3-1.34 3-3h2v-5l-3-4zM6 18.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm13.5-9l1.96 2.5H17V9.5h2.5zm-1.5 9c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z" />
               </svg>
             </span>
             <div>
-              <p class="stat__label">Em Execução</p>
-              <strong class="stat__value">{{ pad(contagem.execucao) }}</strong>
-            </div>
-          </article>
-
-          <article class="stat">
-            <span class="stat__icon stat__icon--gray">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.2 14.2-3.5-3.5 1.4-1.4 2.1 2.1 4.6-4.6 1.4 1.4-6 6z" /></svg>
-            </span>
-            <div>
-              <p class="stat__label">Concluídos (Mês)</p>
-              <strong class="stat__value">{{ pad(contagem.concluido) }}</strong>
+              <p class="stat__label">{{ ETAPAS[2]!.titulo }} / {{ ETAPAS[3]!.titulo }}</p>
+              <strong class="stat__value">{{ pad(qtdExpedicaoInstalacao) }}</strong>
             </div>
           </article>
         </section>
@@ -461,7 +665,7 @@ onMounted(() => {
                   <th>Projeto / Obra</th>
                   <th>Cliente</th>
                   <th>Data Entrada</th>
-                  <th>Status</th>
+                  <th>Etapa / Status</th>
                   <th class="right">Valor Total</th>
                   <th class="center">Ações</th>
                 </tr>
@@ -485,30 +689,49 @@ onMounted(() => {
                   </td>
                   <td class="data">{{ formatarData(p.dataEntrada) }}</td>
                   <td>
-                    <span class="chip" :class="`chip--${statusInfo[p.status].classe}`">
-                      <svg v-if="p.status === 'novo'" width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z" /></svg>
-                      <svg v-else-if="p.status === 'pendente'" width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L1 21h22L12 2zm1 15h-2v-2h2v2zm0-4h-2V9h2v4z" /></svg>
-                      <svg v-else-if="p.status === 'execucao'" width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.8 1.7 1l.4 2.6h4l.4-2.6c.6-.2 1.2-.6 1.7-1l2.5 1 2-3.5L19.4 13zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" /></svg>
-                      <svg v-else width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="10" /></svg>
-                      {{ statusInfo[p.status].label }}
+                    <span :class="['status-badge', `status-${p.statusKey}`]">
+                      Etapa {{ p.etapaNumero }} • {{ p.etapaTitulo }}
                     </span>
+
+                    <!-- Mini stepper das 5 etapas -->
+                    <div class="mini-stepper" :title="`Etapa ${p.etapaNumero}/5: ${p.etapaTitulo}`">
+                      <span
+                        v-for="(etapa, idx) in ETAPAS"
+                        :key="etapa.codigo"
+                        :class="['mini-dot', { done: etapaFeita(idx, p.statusApi), active: etapaAtiva(idx, p.statusApi) }]"
+                        :title="`${etapa.numero}. ${etapa.titulo}`"
+                      ></span>
+                    </div>
                   </td>
                   <td class="valor">{{ moeda.format(p.valor) }}</td>
                   <td>
                     <div class="acoes">
-                      <button class="icon-btn" type="button" title="Visualizar" aria-label="Visualizar projeto" @click="visualizar(p)">
+                      <button class="icon-btn" type="button" title="Visualizar e gerenciar etapas" aria-label="Visualizar projeto" @click="visualizar(p)">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                           <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                           <circle cx="12" cy="12" r="3" />
                         </svg>
                       </button>
-                      <button class="icon-btn" type="button" title="Editar" aria-label="Editar projeto" @click="editar(p)">
+                      <button class="icon-btn" type="button" title="Editar projeto" aria-label="Editar projeto" @click="editar(p)">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                           <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
                           <path d="M18.5 2.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                         </svg>
                       </button>
-                      <button class="icon-btn" type="button" title="Avançar status" aria-label="Atualizar status" @click="atualizarStatus(p)">
+                      <button
+                        class="icon-btn"
+                        type="button"
+                        :disabled="p.statusApi === 'CONCLUIDO' || p.bloqueado"
+                        :title="
+                          p.statusApi === 'CONCLUIDO'
+                            ? 'Projeto concluído'
+                            : p.bloqueado
+                              ? 'Bloqueado por ocorrência'
+                              : obterEtapaPorCodigo(p.statusApi).botaoConcluir
+                        "
+                        aria-label="Avançar etapa"
+                        @click="atualizarStatus(p)"
+                      >
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                           <polyline points="23 4 23 10 17 10" />
                           <polyline points="1 20 1 14 7 14" />
@@ -558,15 +781,91 @@ onMounted(() => {
       <div class="modal-box">
         <div class="modal-header">
           <h3>
-            {{ modalModo === 'visualizar' ? `Detalhes ${projetoSelecionado.id}` : `Editar ${projetoSelecionado.id}` }}
+            {{ modalModo === 'visualizar' ? `Detalhes ${projetoSelecionado.id} — ${projetoSelecionado.cliente}` : `Editar ${projetoSelecionado.id}` }}
           </h3>
           <button type="button" @click="modalModo = null">&times;</button>
+        </div>
+
+        <!-- ALERTA: projeto travado por ocorrência -->
+        <div v-if="projetoBloqueado" class="block-alert" role="alert">
+          <strong>🔒 Projeto travado por ocorrência em aberto</strong>
+          <span>Resolva na tela de Ocorrências para liberar as próximas etapas.</span>
+        </div>
+
+        <!-- ETAPAS DO PROJETO -->
+        <div class="stages-box">
+          <div class="stages-top-bar">
+            <span class="stages-label">ETAPAS DO PROJETO (SINCRONIZADO COM GESTOR)</span>
+            <span class="current-stage-pill">Etapa {{ etapaAtualObj.numero }}: {{ etapaAtualObj.titulo }}</span>
+          </div>
+
+          <div class="stepper-track">
+            <button
+              v-for="(etapa, idx) in ETAPAS"
+              :key="etapa.codigo"
+              type="button"
+              :disabled="etapaDesabilitada(idx)"
+              :class="[
+                'step-node',
+                {
+                  done: etapaFeita(idx),
+                  active: etapaAtiva(idx),
+                  readonly: modalModo !== 'editar' || projetoSelecionado.statusApi === 'CONCLUIDO',
+                },
+              ]"
+              :title="
+                modalModo === 'editar' && projetoSelecionado.statusApi !== 'CONCLUIDO'
+                  ? `Definir etapa como: ${etapa.titulo}`
+                  : etapa.titulo
+              "
+              @click="selecionarEtapaEdicao(idx)"
+            >
+              <span class="step-circle">
+                <template v-if="etapaFeita(idx)">✓</template>
+                <template v-else>{{ etapa.numero }}</template>
+              </span>
+              <span class="step-title">{{ etapa.titulo }}</span>
+            </button>
+          </div>
+
+          <!-- Barra de ação: só no modo visualizar -->
+          <div v-if="modalModo === 'visualizar'" class="stage-action-bar">
+            <div class="stage-info-text">
+              <strong>{{ etapaAtualObj.titulo }}:</strong>
+              <span>{{ etapaAtualObj.descricaoCurta }}</span>
+            </div>
+
+            <div class="stage-controls">
+              <input
+                v-if="etapaAtualObj.proximaEtapa"
+                v-model="observacaoEtapa"
+                type="text"
+                class="stage-note-input"
+                placeholder="Observação rápida para o Gestor (opcional)..."
+              />
+
+              <button
+                v-if="etapaAtualObj.proximaEtapa"
+                type="button"
+                class="btn-complete-stage"
+                :disabled="salvandoEtapa || projetoBloqueado"
+                @click="concluirEtapaAtual"
+              >
+                <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                </svg>
+                <span>{{ salvandoEtapa ? 'Salvando...' : projetoBloqueado ? 'Bloqueado por ocorrência' : etapaAtualObj.botaoConcluir }}</span>
+              </button>
+
+              <span v-else-if="obraConcluida" class="completed-tag">✓ Obra 100% Concluída</span>
+            </div>
+          </div>
         </div>
 
         <div v-if="modalModo === 'visualizar'" class="modal-body">
           <p><strong>Cliente:</strong> {{ projetoSelecionado.cliente }}</p>
           <p><strong>Obra:</strong> {{ projetoSelecionado.titulo }}</p>
-          <p><strong>Status Atual:</strong> {{ projetoSelecionado.statusApi }}</p>
+          <p><strong>Etapa Atual:</strong> Etapa {{ projetoSelecionado.etapaNumero }} — {{ projetoSelecionado.etapaTitulo }}</p>
           <p><strong>Técnico:</strong> {{ projetoSelecionado.tecnicoNome }}</p>
           <p><strong>Entrega Prevista:</strong> {{ formatarData(projetoSelecionado.prazoEntrega) }}</p>
           <p><strong>Valor Total:</strong> {{ moeda.format(projetoSelecionado.valor) }}</p>
@@ -582,17 +881,6 @@ onMounted(() => {
         </div>
 
         <form v-else class="modal-body" @submit.prevent="salvarEdicaoProjeto">
-          <label class="modal-field">
-            <span>Status de Produção</span>
-            <select v-model="formEdicao.statusProducao" class="select">
-              <option value="AGUARDANDO_MEDICAO">Aguardando Medição</option>
-              <option value="EM_PRODUCAO">Em Produção</option>
-              <option value="LIBERADO">Liberado</option>
-              <option value="EM_INSTALACAO">Em Instalação</option>
-              <option value="CONCLUIDO">Concluído</option>
-            </select>
-          </label>
-
           <label v-if="isGestor" class="modal-field">
             <span>Técnico Designado</span>
             <select v-model="formEdicao.tecnicoId" class="select">
@@ -762,6 +1050,7 @@ onMounted(() => {
 
 .tabs {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
   background: #fff;
@@ -773,13 +1062,13 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 16px;
+  padding: 8px 14px;
   border: none;
   border-radius: 7px;
   background: transparent;
   color: #334155;
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
 }
@@ -789,17 +1078,26 @@ onMounted(() => {
 }
 
 .tabs button.active {
-  background: #2f6bf0;
+  background: #1e3a8a;
   color: #fff;
+  font-weight: 600;
 }
 
 .tabs__badge {
   padding: 1px 7px;
   border-radius: 999px;
-  background: #fee2e2;
-  color: #dc2626;
   font-size: 11px;
   font-weight: 700;
+}
+
+.tabs__badge--medicao { background: #fef9c3; color: #a16207; }
+.tabs__badge--producao { background: #dbeafe; color: #1d4ed8; }
+.tabs__badge--liberacao { background: #eef2ff; color: #4f46e5; }
+.tabs__badge--instalacao { background: #f3e8ff; color: #7e22ce; }
+
+.tabs button.active .tabs__badge {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
 }
 
 .filters {
@@ -835,12 +1133,17 @@ onMounted(() => {
   background: transparent;
   color: #64748b;
   cursor: pointer;
-  transition: background-color 0.15s, color 0.15s;
+  transition: background-color 0.15s, color 0.15s, opacity 0.15s;
 }
 
-.icon-btn:hover {
+.icon-btn:hover:not(:disabled) {
   background: #eef1f6;
   color: #2f6bf0;
+}
+
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .icon-btn--bordered {
@@ -876,10 +1179,10 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
-.stat__icon--blue { background: #e6eefe; color: #2f6bf0; }
-.stat__icon--yellow { background: #fff4d6; color: #f59e0b; }
-.stat__icon--green { background: #dcfae9; color: #10b981; }
-.stat__icon--gray { background: #eceff4; color: #475569; }
+.stat__icon--blue { background: #eff6ff; color: #2563eb; }
+.stat__icon--yellow { background: #fefce8; color: #eab308; }
+.stat__icon--indigo { background: #eef2ff; color: #4f46e5; }
+.stat__icon--green { background: #ecfdf5; color: #10b981; }
 
 .stat__label {
   margin: 0 0 2px;
@@ -985,22 +1288,40 @@ td.valor {
   white-space: nowrap;
 }
 
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
-  border-radius: 6px;
-  font-size: 10px;
+/* Badges das 5 etapas */
+.status-badge {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 11px;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
-.chip--novo { background: #dbe8ff; color: #2f5fd0; }
-.chip--pendente { background: #fdf0c4; color: #b45309; }
-.chip--execucao { background: #d3f5e4; color: #047857; }
-.chip--concluido { background: #e5e7eb; color: #475569; }
+.status-medicao { background: #fef9c3; color: #a16207; }
+.status-producao { background: #dbeafe; color: #1d4ed8; }
+.status-liberacao { background: #eef2ff; color: #4f46e5; }
+.status-instalacao { background: #f3e8ff; color: #7e22ce; }
+.status-concluido { background: #dcfce7; color: #15803d; }
+
+/* Mini stepper (tabela) */
+.mini-stepper {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 7px;
+}
+
+.mini-dot {
+  width: 18px;
+  height: 5px;
+  border-radius: 999px;
+  background: #e2e8f0;
+}
+
+.mini-dot.done { background: #10b981; }
+.mini-dot.active { background: #1e3a8a; }
 
 .acoes {
   display: flex;
@@ -1073,7 +1394,9 @@ td.valor {
 
 .modal-box {
   width: 100%;
-  max-width: 440px;
+  max-width: 780px;
+  max-height: 92vh;
+  overflow-y: auto;
   background: #fff;
   border-radius: 14px;
   padding: 20px 24px;
@@ -1105,6 +1428,7 @@ td.valor {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  margin-top: 16px;
   font-size: 13px;
 }
 
@@ -1139,9 +1463,218 @@ td.valor {
   margin-top: 10px;
 }
 
+/* ---------- ETAPAS DO PROJETO ---------- */
+.stages-box {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 16px 18px;
+}
+
+.stages-top-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.stages-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+
+.current-stage-pill {
+  background: #dbeafe;
+  color: #1e3a8a;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+
+.stepper-track {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+}
+
+.step-node {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 9px 10px;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  transition: 0.15s;
+}
+
+.step-node.readonly {
+  cursor: default;
+}
+
+.step-node:hover:not(:disabled) {
+  border-color: #93c5fd;
+}
+
+.step-node.done {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.step-node.active {
+  background: #1e3a8a;
+  border-color: #1e3a8a;
+  color: #fff;
+  box-shadow: 0 4px 10px rgba(30, 58, 138, 0.18);
+}
+
+.step-node:disabled:not(.readonly) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.step-circle {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #e2e8f0;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.step-node.done .step-circle {
+  background: #10b981;
+  color: #fff;
+}
+
+.step-node.active .step-circle {
+  background: #fff;
+  color: #1e3a8a;
+}
+
+.step-title {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.stage-action-bar {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px dashed #cbd5e1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.stage-info-text {
+  font-size: 12px;
+  color: #475569;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.stage-info-text strong {
+  color: #1e293b;
+}
+
+.stage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  justify-content: flex-end;
+}
+
+.stage-note-input {
+  min-width: 220px;
+  flex: 1;
+  max-width: 320px;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: #1e293b;
+  outline: none;
+}
+
+.stage-note-input:focus {
+  border-color: #2563eb;
+}
+
+.btn-complete-stage {
+  background: #10b981;
+  color: #fff;
+  border: none;
+  border-radius: 9px;
+  padding: 9px 16px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 4px 10px rgba(16, 185, 129, 0.22);
+  transition: 0.15s;
+}
+
+.btn-complete-stage:hover:not(:disabled) {
+  background: #059669;
+}
+
+.btn-complete-stage:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.completed-tag {
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 7px 14px;
+  border-radius: 9px;
+}
+
+/* Trava por ocorrência */
+.block-alert {
+  margin-bottom: 14px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 12px;
+  padding: 12px 16px;
+  font-size: 12px;
+  color: #991b1b;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 /* Responsivo */
 @media (max-width: 1100px) {
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stepper-track { grid-template-columns: repeat(2, 1fr); }
 }
 
 @media (max-width: 720px) {
@@ -1149,6 +1682,7 @@ td.valor {
   .search { width: 100%; }
   .main { padding: 16px; }
   .stats { grid-template-columns: 1fr; }
+  .stepper-track { grid-template-columns: 1fr; }
   .table-footer { flex-direction: column; align-items: flex-start; }
 }
 </style>

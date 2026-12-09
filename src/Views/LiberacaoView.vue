@@ -84,7 +84,7 @@ const etapasChecklist: EtapaChecklist[] = [
   },
 ]
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5037/api'
+const API_URL = import.meta.env.VITE_API_URL || 'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api'
 const usuarioLogado = getUsuario()
 const nomeUsuario = computed(() => usuarioLogado?.nome || 'Técnico')
 
@@ -123,13 +123,13 @@ async function carregarExpedicao() {
       fetch(`${API_URL}/projeto`, { headers }),
       fetch(`${API_URL}/orcamento`, { headers }),
       fetch(`${API_URL}/registroobra`, { headers }),
-      fetch(`${API_URL}/ocorrencia?resolvida=false`, { headers }),
+      fetch(`${API_URL}/ocorrencia?resolvida=false`, { headers }).catch(() => null),
     ])
 
     const listaProjetos = resProj.ok ? await resProj.json() : []
     const listaOrcamentos = resOrc.ok ? await resOrc.json() : []
     const listaRegistros = resReg.ok ? await resReg.json() : []
-    const listaOcorrencias = resOco.ok ? await resOco.json() : []
+    const listaOcorrencias = resOco?.ok ? await resOco.json() : []
 
     const mapaOrc = new Map<number, any>()
     for (const o of listaOrcamentos) mapaOrc.set(o.id, o)
@@ -1740,4 +1740,3 @@ onMounted(() => {
   }
 }
 </style> 
-
