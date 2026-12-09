@@ -6,6 +6,9 @@ import { getToken, getUsuario, isGestor, logout } from '../utils/auth'
 
 export const API_URL = (import.meta.env.VITE_API_URL || 'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api').replace(/\/+$/, '')
 
+// Evita múltiplos redirecionamentos simultâneos em chamadas paralelas (Promise.all)
+let redirecionando401 = false
+
 // ---------------------------------------------------------------------
 // Tipos (espelham os DTOs da API)
 // ---------------------------------------------------------------------
@@ -135,7 +138,10 @@ async function request<T>(caminho: string, opcoes: { method?: string; body?: unk
 
   if (res.status === 401) {
     logout()
-    window.location.assign(import.meta.env.BASE_URL)
+    if (!redirecionando401 && !window.location.pathname.includes('/login')) {
+      redirecionando401 = true
+      window.location.assign(import.meta.env.BASE_URL)
+    }
     throw new Error('Sessão expirada. Faça login novamente.')
   }
 

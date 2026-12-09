@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { isAutenticado, getRole } from '../utils/auth'
+import { isAutenticado, getUsuario, getRole } from '../utils/auth'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -145,14 +145,20 @@ const router = createRouter({
 
     {
       path: '/:pathMatch(.*)*',
-      redirect: '/'
+      redirect: () => {
+        if (!isAutenticado()) return '/'
+        getUsuario()
+        return destinoInicial(getRole())
+      }
     }
   ]
 })
 
 router.beforeEach((to) => {
   const logado = isAutenticado()
-  const role = getRole()
+  // Garante que o usuário salvo no navegador seja restaurado antes de checar a role
+  const usuario = logado ? getUsuario() : null
+  const role = usuario ? getRole() : null
 
   // Se tentar abrir o login já autenticado, envia para a área adequada.
   if (to.meta.publica) {
