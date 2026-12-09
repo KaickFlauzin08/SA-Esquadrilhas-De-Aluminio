@@ -37,6 +37,9 @@ const showModal = ref<boolean>(false)
 const carregando = ref<boolean>(false)
 const salvando = ref<boolean>(false)
 
+const clienteParaExcluir = ref<Client | null>(null)
+const excluindoCliente = ref<boolean>(false)
+
 const newClient = ref<{
   name: string
   email: string
@@ -264,6 +267,36 @@ function alternarArquivo(client: Client) {
   client.archived = !client.archived
 }
 
+function solicitarExclusaoCliente(client: Client) {
+  clienteParaExcluir.value = client
+}
+
+async function confirmarExclusaoCliente() {
+  const alvo = clienteParaExcluir.value
+  if (!alvo || excluindoCliente.value) return
+
+  excluindoCliente.value = true
+  try {
+    const idAlvo = alvo.orcamentoId ?? alvo.id
+    const res = await fetch(`${API_URL}/orcamento/${idAlvo}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${getToken()}` },
+    })
+
+    if (!res.ok) {
+      throw new Error(`Erro ao excluir cliente (${res.status})`)
+    }
+
+    clienteParaExcluir.value = null
+    await carregarClientes()
+  } catch (err) {
+    console.error('Erro ao excluir cliente:', err)
+    alert('Não foi possível excluir este cliente. Verifique se há projetos vinculados.')
+  } finally {
+    excluindoCliente.value = false
+  }
+}
+
 function baixarCsv() {
   const header = ['Nome', 'E-mail', 'Telefone', 'Status', 'Último Contato']
   const rows = filteredClients.value.map((c) => [
@@ -458,16 +491,34 @@ onMounted(() => {
                   <td class="last-contact">{{ client.lastContact }}</td>
 
                   <td class="text-right">
-                    <button
-                      type="button"
-                      class="dots-btn"
-                      :title="client.archived ? 'Desarquivar cliente' : 'Arquivar cliente'"
-                      @click="alternarArquivo(client)"
-                    >
-                      <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
-                        <path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" />
-                      </svg>
-                    </button>
+                    <div class="row-actions">
+                      <button
+                        type="button"
+                        class="dots-btn"
+                        :title="client.archived ? 'Desarquivar cliente' : 'Arquivar cliente'"
+                        @click="alternarArquivo(client)"
+                      >
+                        <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
+                          <path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" />
+                        </svg>
+                      </button>
+
+                      <button
+                        type="button"
+                        class="dots-btn dots-btn--danger"
+                        title="Excluir cliente"
+                        aria-label="Excluir cliente"
+                        @click="solicitarExclusaoCliente(client)"
+                      >
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <polyline points="3 6 5 6 21 6" />
+                          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                          <path d="M10 11v6" />
+                          <path d="M14 11v6" />
+                          <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                        </svg>
+                      </button>
+                    </div>
                   </td>
                 </tr>
 
@@ -611,6 +662,29 @@ onMounted(() => {
               </button>
             </div>
           </form>
+        </div>
+      </div>
+
+      <!-- Modal Confirmar Exclusão de Cliente -->
+      <div v-if="clienteParaExcluir" class="modal-backdrop" @click.self="!excluindoCliente && (clienteParaExcluir = null)">
+        <div class="modal-box">
+          <div class="modal-header">
+            <h3>Excluir Cliente</h3>
+            <button type="button" :disabled="excluindoCliente" @click="clienteParaExcluir = null">&times;</button>
+          </div>
+
+          <p class="delete-msg">
+            Tem certeza que deseja excluir o cliente <strong>{{ clienteParaExcluir.name }}</strong>? Essa ação não pode ser desfeita.
+          </p>
+
+          <div class="modal-actions">
+            <button type="button" class="btn-cancel" :disabled="excluindoCliente" @click="clienteParaExcluir = null">
+              Cancelar
+            </button>
+            <button type="button" class="btn-danger" :disabled="excluindoCliente" @click="confirmarExclusaoCliente">
+              {{ excluindoCliente ? 'Excluindo...' : 'Excluir Cliente' }}
+            </button>
+          </div>
         </div>
       </div>
     </main>
@@ -1021,6 +1095,13 @@ onMounted(() => {
   text-align: right;
 }
 
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
 .dots-btn {
   background: transparent;
   border: none;
@@ -1028,11 +1109,19 @@ onMounted(() => {
   padding: 6px;
   border-radius: 8px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .dots-btn:hover {
   background: #F1F5F9;
   color: #1E293B;
+}
+
+.dots-btn--danger:hover {
+  background: #FEE2E2;
+  color: #DC2626;
 }
 
 .empty-row {
@@ -1259,6 +1348,13 @@ onMounted(() => {
   cursor: pointer;
 }
 
+.delete-msg {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: #475569;
+}
+
 .modal-form {
   display: flex;
   flex-direction: column;
@@ -1320,6 +1416,26 @@ onMounted(() => {
 .btn-submit:disabled {
   opacity: 0.6;
   cursor: progress;
+}
+
+.btn-danger {
+  background: #DC2626;
+  border: none;
+  padding: 8px 16px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #FFFFFF;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #B91C1C;
+}
+
+.btn-danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 /* Responsividade */

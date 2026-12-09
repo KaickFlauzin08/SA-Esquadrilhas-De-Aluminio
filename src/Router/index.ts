@@ -12,7 +12,6 @@ import LoginView from '../Views/LoginView.vue'
 import HomeView from '../Views/HomeView.vue'
 import ProjetosView from '../Views/ProjetosView.vue'
 import ClientesView from '../Views/ClientesView.vue'
-import RelatorioView from '../Views/RelatorioView.vue'
 import LiberacaoView from '../Views/LiberacaoView.vue'
 import OcorrenciaView from '../Views/OcorrenciaView.vue'
 import EquipesView from '../Views/EquipesVIew.vue'
@@ -72,12 +71,6 @@ const router = createRouter({
       path: '/clientes',
       name: 'Clientes',
       component: ClientesView,
-      meta: { roles: ['GESTOR'] }
-    },
-    {
-      path: '/relatorio',
-      name: 'Relatorio',
-      component: RelatorioView,
       meta: { roles: ['GESTOR'] }
     },
     {

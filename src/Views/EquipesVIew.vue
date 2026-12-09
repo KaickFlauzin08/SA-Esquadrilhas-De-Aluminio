@@ -50,7 +50,9 @@ interface OpenProject {
   items: ProjectItem[]
 }
 
-const API_URL = import.meta.env.VITE_API_URL || 'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api'
+const API_URL =
+  import.meta.env.VITE_API_URL ||
+  'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api'
 const usuarioLogado = getUsuario()
 const nomeUsuario = computed(() => usuarioLogado?.nome || 'Gestor')
 
@@ -99,13 +101,13 @@ async function carregarDados() {
   try {
     const headers = { Authorization: `Bearer ${getToken()}` }
 
-const [resProj, resOrc, resUsu, resEquipe, resReg] = await Promise.all([
-  fetch(`${API_URL}/projeto`, { headers }),
-  fetch(`${API_URL}/orcamento`, { headers }),
-  fetch(`${API_URL}/user`, { headers }),
-  fetch(`${API_URL}/equipe`, { headers }).catch(() => null),
-  fetch(`${API_URL}/registroobra`, { headers }),
-])
+    const [resProj, resOrc, resUsu, resEquipe, resReg] = await Promise.all([
+      fetch(`${API_URL}/projeto`, { headers }),
+      fetch(`${API_URL}/orcamento`, { headers }),
+      fetch(`${API_URL}/user`, { headers }),
+      fetch(`${API_URL}/equipe`, { headers }).catch(() => null),
+      fetch(`${API_URL}/registroobra`, { headers }),
+    ])
 
     const listaProjetos = resProj.ok ? await resProj.json() : []
     const listaOrcamentos = resOrc.ok ? await resOrc.json() : []
@@ -116,14 +118,12 @@ const [resProj, resOrc, resUsu, resEquipe, resReg] = await Promise.all([
     const mapaOrc = new Map<number, any>()
     for (const o of listaOrcamentos) mapaOrc.set(o.id, o)
 
-const tecnicos = listaUsuarios.filter(
-  (u: any) => u.ativo !== false && (u.perfil || '').toUpperCase() !== 'GESTOR'
-)
+    const tecnicos = listaUsuarios.filter(
+      (u: any) => u.ativo !== false && (u.perfil || '').toUpperCase() !== 'GESTOR'
+    )
 
-    // Preenche a lista de técnicos que aparece no modal "Nova Equipe"
     allTechnicians.value = tecnicos.map((u: any) => ({ id: u.id, nome: u.nome }))
 
-    // Verifica quais técnicos já estão em projetos ativos
     const tecnicosOcupados = new Set<number>()
     for (const p of listaProjetos) {
       if (p.tecnicoId && (p.statusProducao || '').toUpperCase() !== 'CONCLUIDO') {
@@ -131,7 +131,6 @@ const tecnicos = listaUsuarios.filter(
       }
     }
 
-    // Mapeia as equipes vindas do novo EquipeController
     teams.value = listaEquipes.map((eq: any) => {
       const membros: TeamMember[] = eq.membros || []
       const algumOcupado = membros.some((m) => tecnicosOcupados.has(m.usuarioId))
@@ -147,7 +146,6 @@ const tecnicos = listaUsuarios.filter(
       }
     })
 
-    // Monta os projetos em aberto
     const projetosAbertos = listaProjetos.filter(
       (p: any) => (p.statusProducao || '').toUpperCase() !== 'CONCLUIDO'
     )
@@ -166,7 +164,6 @@ const tecnicos = listaUsuarios.filter(
           itensApi = []
         }
 
-        // Se o projeto já tem um técnico vinculado, encontra a equipe dele
         const equipeVinculada = p.tecnicoId
           ? teams.value.find((t) => t.membros.some((m) => m.usuarioId === p.tecnicoId))
           : undefined
@@ -180,7 +177,6 @@ const tecnicos = listaUsuarios.filter(
           assigned: equipeVinculada ? [{ ...equipeVinculada }] : [],
         }))
 
-        // Orçamento sem itens: cria um item único "obra completa" para ser possível designar a equipe
         if (items.length === 0) {
           items.push({
             id: 'item-obra',
@@ -213,6 +209,9 @@ const tecnicos = listaUsuarios.filter(
     if (montados.length > 0 && !montados.some((m) => m.id === selectedProjectId.value)) {
       selectedProjectId.value = montados[0]!.id
       selectedItemId.value = montados[0]!.items[0]?.id ?? ''
+    } else if (montados.length === 0) {
+      selectedProjectId.value = ''
+      selectedItemId.value = ''
     }
   } catch (err) {
     console.error('Erro ao carregar dados:', err)
@@ -360,6 +359,70 @@ function selecionarTodosItens() {
   })
 }
 
+function montarResumoAlocacao(proj: OpenProject): string {
+  return proj.items
+    .map((it) => {
+      const eqNomes = it.assigned
+        .map((e) => `${e.nome} (${e.membros.map((m) => m.nome).join(', ')})`)
+        .join('; ')
+      return `${it.title}: ${eqNomes || 'Pendente'}`
+    })
+    .join(' | ')
+}
+
+/* ---------- Botão 1: Salvar Rascunho ---------- */
+async function salvarRascunhoAlocacao() {
+  if (!activeProject.value || salvando.value) return
+  salvando.value = true
+
+  const proj = activeProject.value
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${getToken()}`,
+  }
+
+  try {
+    const primeiraEquipe = proj.items.flatMap((i) => i.assigned)[0]
+    const liderOuPrimeiroMembro =
+      primeiraEquipe?.membros.find((m) => m.funcaoNaEquipe === 'Líder') ??
+      primeiraEquipe?.membros[0]
+
+    // Se já houver equipe selecionada, salva o vínculo prévio no projeto sem concluir
+    if (liderOuPrimeiroMembro) {
+      await fetch(`${API_URL}/projeto/${proj.rawId}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ tecnicoId: liderOuPrimeiroMembro.usuarioId }),
+      })
+    }
+
+    const resumo = montarResumoAlocacao(proj)
+
+    await fetch(`${API_URL}/registroobra/cadastrar`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projetoId: proj.rawId,
+        usuarioId: usuarioLogado?.id || 1,
+        etapaProcesso: 'RASCUNHO_EQUIPE',
+        tipoOcorrencia: 'NENHUMA',
+        descricao: `Rascunho de alocação salvo por ${nomeUsuario.value} em ${proj.id} -> ${resumo}`,
+        fotoUrl: '',
+        resolvido: true,
+      }),
+    })
+
+    await carregarDados()
+    exibirFeedback(`Rascunho salvo para ${proj.id}!`)
+  } catch (err) {
+    console.error(err)
+    exibirFeedback('Erro ao salvar rascunho.')
+  } finally {
+    salvando.value = false
+  }
+}
+
+/* ---------- Botão 2: Confirmar Alocação de Equipes ---------- */
 async function confirmarAlocacao() {
   if (!activeProject.value || salvando.value) return
   salvando.value = true
@@ -381,7 +444,6 @@ async function confirmarAlocacao() {
       return
     }
 
-    // Vincula o líder da equipe ao Projeto
     const resProjeto = await fetch(`${API_URL}/projeto/${proj.rawId}`, {
       method: 'PUT',
       headers,
@@ -389,13 +451,7 @@ async function confirmarAlocacao() {
     })
     if (!resProjeto.ok) throw new Error(`A API recusou a designação (erro ${resProjeto.status}).`)
 
-    // Registra no histórico da obra quais equipes/técnicos foram designados
-    const resumo = proj.items
-      .map((it) => {
-        const eqNomes = it.assigned.map((e) => `${e.nome} (${e.membros.map((m) => m.nome).join(', ')})`).join('; ')
-        return `${it.title}: ${eqNomes || 'Pendente'}`
-      })
-      .join(' | ')
+    const resumo = montarResumoAlocacao(proj)
 
     await fetch(`${API_URL}/registroobra/cadastrar`, {
       method: 'POST',
@@ -416,6 +472,66 @@ async function confirmarAlocacao() {
   } catch (err) {
     console.error(err)
     exibirFeedback('Erro ao salvar alocação.')
+  } finally {
+    salvando.value = false
+  }
+}
+
+/* ---------- Botão 3: Concluir Total ---------- */
+async function concluirTotalProjeto() {
+  if (!activeProject.value || salvando.value) return
+  salvando.value = true
+
+  const proj = activeProject.value
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${getToken()}`,
+  }
+
+  try {
+    const primeiraEquipe = proj.items.flatMap((i) => i.assigned)[0]
+    const liderOuPrimeiroMembro =
+      primeiraEquipe?.membros.find((m) => m.funcaoNaEquipe === 'Líder') ??
+      primeiraEquipe?.membros[0]
+
+    const payload: Record<string, any> = {
+      statusProducao: 'CONCLUIDO',
+    }
+    if (liderOuPrimeiroMembro) {
+      payload.tecnicoId = liderOuPrimeiroMembro.usuarioId
+    }
+
+    const resProjeto = await fetch(`${API_URL}/projeto/${proj.rawId}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(payload),
+    })
+
+    if (!resProjeto.ok) {
+      throw new Error(`A API recusou a conclusão (erro ${resProjeto.status}).`)
+    }
+
+    const resumo = montarResumoAlocacao(proj)
+
+    await fetch(`${API_URL}/registroobra/cadastrar`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        projetoId: proj.rawId,
+        usuarioId: usuarioLogado?.id || 1,
+        etapaProcesso: 'CONCLUIDO',
+        tipoOcorrencia: 'NENHUMA',
+        descricao: `Conclusão Total do projeto ${proj.id} registrada por ${nomeUsuario.value}. (${resumo})`,
+        fotoUrl: '',
+        resolvido: true,
+      }),
+    })
+
+    await carregarDados()
+    exibirFeedback(`Projeto ${proj.id} concluído totalmente com sucesso!`)
+  } catch (err) {
+    console.error(err)
+    exibirFeedback('Erro ao concluir projeto totalmente.')
   } finally {
     salvando.value = false
   }
@@ -486,6 +602,10 @@ onMounted(() => {
 
             <div class="projects-list">
               <p v-if="carregando" class="empty-msg">Carregando obras...</p>
+
+              <p v-else-if="filteredProjects.length === 0" class="empty-msg">
+                Nenhum projeto em aberto no momento.
+              </p>
 
               <div
                 v-else
@@ -671,10 +791,30 @@ onMounted(() => {
               </div>
 
               <div class="footer-actions">
-                <button type="button" class="btn-discard" :disabled="salvando" @click="carregarDados">
+                <button
+                  type="button"
+                  class="btn-discard"
+                  :disabled="salvando"
+                  @click="carregarDados"
+                >
                   Descartar
                 </button>
-                <button type="button" class="btn-confirm" :disabled="salvando" @click="confirmarAlocacao">
+
+                <button
+                  type="button"
+                  class="btn-draft"
+                  :disabled="salvando"
+                  @click="salvarRascunhoAlocacao"
+                >
+                  Salvar Rascunho
+                </button>
+
+                <button
+                  type="button"
+                  class="btn-confirm"
+                  :disabled="salvando"
+                  @click="confirmarAlocacao"
+                >
                   <span>{{ salvando ? 'Salvando...' : 'Confirmar Alocação de Equipes' }}</span>
                 </button>
               </div>
@@ -850,42 +990,6 @@ onMounted(() => {
   width: 1px;
   height: 28px;
   background: #E2E8F0;
-}
-
-.user-profile {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.user-info {
-  text-align: right;
-}
-
-.user-name {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: #1E293B;
-}
-
-.user-role {
-  margin: 0;
-  font-size: 11px;
-  color: #64748B;
-}
-
-.user-avatar-initials {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: #1E3A8A;
-  color: #FFFFFF;
-  font-size: 13px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .content-container {
@@ -1357,6 +1461,7 @@ onMounted(() => {
 .allocation-footer {
   padding: 18px 28px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -1376,7 +1481,8 @@ onMounted(() => {
 
 .footer-actions {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .btn-discard {
@@ -1385,9 +1491,24 @@ onMounted(() => {
   color: #334155;
   font-size: 12px;
   font-weight: 700;
-  padding: 11px 20px;
+  padding: 11px 16px;
   border-radius: 10px;
   cursor: pointer;
+}
+
+.btn-draft {
+  background: #F8FAFC;
+  border: 1px solid #CBD5E1;
+  color: #1E293B;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 11px 16px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.btn-draft:hover:not(:disabled) {
+  background: #F1F5F9;
 }
 
 .btn-confirm {
@@ -1396,12 +1517,34 @@ onMounted(() => {
   color: #FFFFFF;
   font-size: 12px;
   font-weight: 700;
-  padding: 11px 20px;
+  padding: 11px 18px;
   border-radius: 10px;
   cursor: pointer;
 }
 
-.btn-confirm:disabled {
+.btn-complete-total {
+  background: #10B981;
+  border: none;
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 11px 18px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  box-shadow: 0 4px 10px rgba(16, 185, 129, 0.22);
+}
+
+.btn-complete-total:hover:not(:disabled) {
+  background: #059669;
+}
+
+.btn-discard:disabled,
+.btn-draft:disabled,
+.btn-confirm:disabled,
+.btn-complete-total:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }

@@ -102,7 +102,7 @@ const tecnicos = ref<UsuarioApi[]>([])
 const carregando = ref(false)
 const notificacoes = ref(0)
 
-/* ---------- Modais de Visualização / Edição ---------- */
+/* ---------- Modais de Visualização / Edição / Exclusão ---------- */
 const projetoSelecionado = ref<Projeto | null>(null)
 const itensOrcamento = ref<any[]>([])
 const modalModo = ref<'visualizar' | 'editar' | null>(null)
@@ -114,6 +114,9 @@ const formEdicao = ref({
   tecnicoId: '' as string | number,
   prazoFinalEntrega: '',
 })
+
+const projetoParaExcluir = ref<Projeto | null>(null)
+const excluindoProjeto = ref(false)
 
 /* ---------- Stepper (usado no modal e na tabela) ---------- */
 const statusExibido = computed<string>(() =>
@@ -359,6 +362,39 @@ function editar(p: Projeto) {
     prazoFinalEntrega: p.prazoEntrega || '',
   }
   modalModo.value = 'editar'
+}
+
+function solicitarExclusao(p: Projeto) {
+  projetoParaExcluir.value = p
+}
+
+async function confirmarExclusao() {
+  const p = projetoParaExcluir.value
+  if (!p || excluindoProjeto.value) return
+
+  excluindoProjeto.value = true
+  try {
+    const res = await fetch(`${API_URL}/projeto/${p.rawId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${getToken()}` },
+    })
+
+    if (!res.ok) {
+      throw new Error(`Erro ao excluir projeto (${res.status})`)
+    }
+
+    projetoParaExcluir.value = null
+    if (projetoSelecionado.value?.rawId === p.rawId) {
+      modalModo.value = null
+      projetoSelecionado.value = null
+    }
+    await carregarProjetos()
+  } catch (err) {
+    console.error('Erro ao excluir projeto:', err)
+    alert('Não foi possível excluir este projeto. Verifique se há registros vinculados.')
+  } finally {
+    excluindoProjeto.value = false
+  }
 }
 
 async function salvarEdicaoProjeto() {
@@ -738,6 +774,21 @@ onMounted(() => {
                           <path d="M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15" />
                         </svg>
                       </button>
+                      <button
+                        class="icon-btn icon-btn--danger"
+                        type="button"
+                        title="Excluir projeto"
+                        aria-label="Excluir projeto"
+                        @click="solicitarExclusao(p)"
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <polyline points="3 6 5 6 21 6" />
+                          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                          <path d="M10 11v6" />
+                          <path d="M14 11v6" />
+                          <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                        </svg>
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -903,6 +954,29 @@ onMounted(() => {
         </form>
       </div>
     </div>
+
+    <!-- Modal Confirmar Exclusão -->
+    <div v-if="projetoParaExcluir" class="modal-backdrop" @click.self="!excluindoProjeto && (projetoParaExcluir = null)">
+      <div class="modal-box modal-box--sm">
+        <div class="modal-header">
+          <h3>Excluir Projeto {{ projetoParaExcluir.id }}</h3>
+          <button type="button" :disabled="excluindoProjeto" @click="projetoParaExcluir = null">&times;</button>
+        </div>
+
+        <p class="delete-msg">
+          Tem certeza que deseja excluir o projeto <strong>{{ projetoParaExcluir.titulo }}</strong> ({{ projetoParaExcluir.cliente }})? Essa ação não pode ser desfeita.
+        </p>
+
+        <div class="modal-footer">
+          <button type="button" class="pager__btn" :disabled="excluindoProjeto" @click="projetoParaExcluir = null">
+            Cancelar
+          </button>
+          <button type="button" class="btn-danger" :disabled="excluindoProjeto" @click="confirmarExclusao">
+            {{ excluindoProjeto ? 'Excluindo...' : 'Excluir Projeto' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -1032,6 +1106,32 @@ onMounted(() => {
   background: #2258d6;
 }
 
+.btn-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 8px;
+  background: #dc2626;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.btn-danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 /* Conteúdo */
 .main {
   padding: 24px 32px 32px;
@@ -1139,6 +1239,11 @@ onMounted(() => {
 .icon-btn:hover:not(:disabled) {
   background: #eef1f6;
   color: #2f6bf0;
+}
+
+.icon-btn--danger:hover:not(:disabled) {
+  background: #fee2e2;
+  color: #dc2626;
 }
 
 .icon-btn:disabled {
@@ -1401,6 +1506,17 @@ td.valor {
   border-radius: 14px;
   padding: 20px 24px;
   box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.12);
+}
+
+.modal-box--sm {
+  max-width: 440px;
+}
+
+.delete-msg {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: #475569;
 }
 
 .modal-header {

@@ -48,6 +48,10 @@ const selecionadosIds = ref<number[]>([])
 const liderId = ref<number | null>(null)
 const salvandoGrupo = ref(false)
 
+// Modal de confirmação de exclusão (Técnico ou Equipe)
+const itemParaExcluir = ref<{ tipo: 'tecnico' | 'equipe'; id: number; nome: string } | null>(null)
+const excluindoItem = ref(false)
+
 function getAuthHeaders(): Record<string, string> {
   const token = getToken()
   return token ? { Authorization: `Bearer ${token}` } : {}
@@ -187,18 +191,57 @@ async function criarGrupoEquipe() {
   }
 }
 
-async function removerEquipe(id: number) {
+function solicitarExclusaoTecnico(t: UserTech) {
+  itemParaExcluir.value = { tipo: 'tecnico', id: t.id, nome: t.nome }
+}
+
+function solicitarExclusaoEquipe(eq: EquipeGrupo) {
+  itemParaExcluir.value = { tipo: 'equipe', id: eq.id, nome: eq.nome }
+}
+
+async function confirmarExclusao() {
+  const alvo = itemParaExcluir.value
+  if (!alvo || excluindoItem.value) return
+
+  excluindoItem.value = true
   try {
-    const res = await fetch(`${API_URL}/equipe/${id}`, {
+    const endpoint =
+      alvo.tipo === 'tecnico'
+        ? `${API_URL}/user/${alvo.id}`
+        : `${API_URL}/equipe/${alvo.id}`
+
+    const res = await fetch(endpoint, {
       method: 'DELETE',
       headers: getAuthHeaders(),
     })
-    if (res.ok) {
-      await carregarTudo()
-      mostrarAviso('Equipe desativada.')
+
+    if (!res.ok) {
+      throw new Error(`Erro ao excluir (${res.status})`)
     }
+
+    if (alvo.tipo === 'tecnico') {
+      selecionadosIds.value = selecionadosIds.value.filter((x) => x !== alvo.id)
+      if (liderId.value === alvo.id) {
+        liderId.value = selecionadosIds.value[0] ?? null
+      }
+    }
+
+    itemParaExcluir.value = null
+    await carregarTudo()
+    mostrarAviso(
+      alvo.tipo === 'tecnico'
+        ? 'Técnico excluído com sucesso!'
+        : 'Equipe excluída com sucesso!'
+    )
   } catch (err) {
     console.error(err)
+    mostrarAviso(
+      alvo.tipo === 'tecnico'
+        ? 'Não foi possível excluir o técnico. Verifique se há obras ou equipes vinculadas.'
+        : 'Não foi possível excluir a equipe.'
+    )
+  } finally {
+    excluindoItem.value = false
   }
 }
 
@@ -296,14 +339,32 @@ onMounted(() => {
                   </div>
                 </div>
 
-                <button
-                  v-if="selecionadosIds.includes(t.id)"
-                  type="button"
-                  :class="['leader-btn', { active: liderId === t.id }]"
-                  @click.stop="liderId = t.id"
-                >
-                  {{ liderId === t.id ? '★ Líder' : 'Tornar Líder' }}
-                </button>
+                <div class="tech-actions">
+                  <button
+                    v-if="selecionadosIds.includes(t.id)"
+                    type="button"
+                    :class="['leader-btn', { active: liderId === t.id }]"
+                    @click.stop="liderId = t.id"
+                  >
+                    {{ liderId === t.id ? '★ Líder' : 'Tornar Líder' }}
+                  </button>
+
+                  <button
+                    type="button"
+                    class="icon-delete-btn"
+                    title="Excluir técnico"
+                    aria-label="Excluir técnico"
+                    @click.stop="solicitarExclusaoTecnico(t)"
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="3 6 5 6 21 6" />
+                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                      <path d="M10 11v6" />
+                      <path d="M14 11v6" />
+                      <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                    </svg>
+                  </button>
+                </div>
               </div>
 
               <p v-if="!carregando && tecnicos.length === 0" class="empty-txt">
@@ -380,10 +441,10 @@ onMounted(() => {
                   <button
                     type="button"
                     class="btn-remove-team"
-                    title="Desativar equipe"
-                    @click="removerEquipe(eq.id)"
+                    title="Excluir equipe"
+                    @click="solicitarExclusaoEquipe(eq)"
                   >
-                    Remover
+                    Excluir
                   </button>
                 </div>
 
@@ -403,6 +464,33 @@ onMounted(() => {
         </div>
       </div>
     </main>
+
+    <!-- Modal Confirmar Exclusão -->
+    <div v-if="itemParaExcluir" class="modal-backdrop" @click.self="!excluindoItem && (itemParaExcluir = null)">
+      <div class="modal-box">
+        <div class="modal-header">
+          <h3>
+            {{ itemParaExcluir.tipo === 'tecnico' ? 'Excluir Técnico' : 'Excluir Equipe' }}
+          </h3>
+          <button type="button" :disabled="excluindoItem" @click="itemParaExcluir = null">&times;</button>
+        </div>
+
+        <p class="delete-msg">
+          Tem certeza que deseja excluir
+          {{ itemParaExcluir.tipo === 'tecnico' ? 'o técnico' : 'a equipe' }}
+          <strong>{{ itemParaExcluir.nome }}</strong>? Essa ação não pode ser desfeita.
+        </p>
+
+        <div class="modal-actions">
+          <button type="button" class="btn-cancel" :disabled="excluindoItem" @click="itemParaExcluir = null">
+            Cancelar
+          </button>
+          <button type="button" class="btn-danger" :disabled="excluindoItem" @click="confirmarExclusao">
+            {{ excluindoItem ? 'Excluindo...' : 'Confirmar Exclusão' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -685,6 +773,12 @@ onMounted(() => {
   gap: 10px;
 }
 
+.tech-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .avatar-sm {
   width: 32px;
   height: 32px;
@@ -725,6 +819,24 @@ onMounted(() => {
   background: #1E3A8A;
   color: #FFFFFF;
   border-color: #1E3A8A;
+}
+
+.icon-delete-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #94A3B8;
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.icon-delete-btn:hover {
+  background: #FEF2F2;
+  color: #EF4444;
 }
 
 .selected-preview {
@@ -780,11 +892,101 @@ onMounted(() => {
   cursor: pointer;
 }
 
+.btn-remove-team:hover {
+  background: #FEE2E2;
+}
+
 .empty-txt {
   text-align: center;
   font-size: 12px;
   color: #94A3B8;
   padding: 16px 0;
+}
+
+/* Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 50;
+}
+
+.modal-box {
+  background: #FFFFFF;
+  border-radius: 16px;
+  width: 100%;
+  max-width: 420px;
+  padding: 24px;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.12);
+}
+
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.modal-header h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.modal-header button {
+  background: none;
+  border: none;
+  font-size: 22px;
+  color: #94A3B8;
+  cursor: pointer;
+}
+
+.delete-msg {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: #475569;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.btn-cancel {
+  background: transparent;
+  border: 1px solid #E2E8F0;
+  padding: 8px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748B;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.btn-danger {
+  background: #DC2626;
+  border: none;
+  padding: 8px 16px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #FFFFFF;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #B91C1C;
+}
+
+.btn-danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 @media (max-width: 1024px) {

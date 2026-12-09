@@ -84,7 +84,9 @@ const etapasChecklist: EtapaChecklist[] = [
   },
 ]
 
-const API_URL = import.meta.env.VITE_API_URL || 'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api'
+const API_URL =
+  import.meta.env.VITE_API_URL ||
+  'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api'
 const usuarioLogado = getUsuario()
 const nomeUsuario = computed(() => usuarioLogado?.nome || 'Técnico')
 
@@ -123,13 +125,13 @@ async function carregarExpedicao() {
       fetch(`${API_URL}/projeto`, { headers }),
       fetch(`${API_URL}/orcamento`, { headers }),
       fetch(`${API_URL}/registroobra`, { headers }),
-      fetch(`${API_URL}/ocorrencia?resolvida=false`, { headers }).catch(() => null),
+      fetch(`${API_URL}/ocorrencia?resolvida=false`, { headers }),
     ])
 
     const listaProjetos = resProj.ok ? await resProj.json() : []
     const listaOrcamentos = resOrc.ok ? await resOrc.json() : []
     const listaRegistros = resReg.ok ? await resReg.json() : []
-    const listaOcorrencias = resOco?.ok ? await resOco.json() : []
+    const listaOcorrencias = resOco.ok ? await resOco.json() : []
 
     const mapaOrc = new Map<number, any>()
     for (const o of listaOrcamentos) mapaOrc.set(o.id, o)
@@ -354,7 +356,7 @@ async function avancarParaEtapa(novoStatus: string, etapaConcluidaLabel?: string
     observacaoTecnico.value = ''
 
     mostrarToast(
-      'Etapa Concluída!',
+      novoStatus === 'CONCLUIDO' ? 'Projeto Concluído!' : 'Etapa Concluída!',
       `Projeto ${proj.id} atualizado para ${novoStatus.replace('_', ' ')} no painel do Gestor.`
     )
   } catch (err) {
@@ -372,8 +374,8 @@ async function salvarRascunho() {
   try {
     const proj = activeProject.value
     const resumo = observacaoTecnico.value.trim()
-      ? `Checklist (${completedCount.value}/${totalChecklistCount.value}): ${observacaoTecnico.value.trim()}`
-      : `Checklist de expedição (${completedCount.value}/${totalChecklistCount.value} itens conferidos).`
+      ? `Rascunho do Checklist (${completedCount.value}/${totalChecklistCount.value}): ${observacaoTecnico.value.trim()}`
+      : `Rascunho do Checklist salvo (${completedCount.value}/${totalChecklistCount.value} itens conferidos).`
 
     await fetch(`${API_URL}/registroobra/cadastrar`, {
       method: 'POST',
@@ -405,8 +407,25 @@ async function salvarRascunho() {
   }
 }
 
-async function gerarOrdemServico() {
-  await avancarParaEtapa('LIBERADO', 'Liberação de Ordem de Serviço (OS)')
+async function concluirTotal() {
+  if (!activeProject.value || salvando.value) return
+
+  if (activeProject.value.bloqueado) {
+    mostrarToast(
+      'Projeto Bloqueado',
+      'Resolva as ocorrências em aberto antes de concluir o projeto.'
+    )
+    return
+  }
+
+  activeProject.value.items.forEach((item) => {
+    if (item.status !== 'bloqueado') {
+      item.checked = true
+      item.status = 'produzido'
+    }
+  })
+
+  await avancarParaEtapa('CONCLUIDO', 'Conclusão Total do Projeto')
 }
 
 function mostrarToast(title: string, message: string) {
@@ -433,7 +452,13 @@ onMounted(() => {
           </div>
 
           <div class="topbar-actions">
-            <button type="button" class="icon-btn" aria-label="Atualizar" @click="carregarExpedicao" title="Sincronizar projetos">
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label="Atualizar"
+              @click="carregarExpedicao"
+              title="Sincronizar projetos"
+            >
               <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
               </svg>
@@ -575,7 +600,7 @@ onMounted(() => {
                 <ul>
                   <li v-for="(pend, i) in activeProject.pendencias" :key="i">{{ pend }}</li>
                 </ul>
-                <span>Resolva na tela de Ocorrências para liberar as próximas etapas e a Ordem de Serviço.</span>
+                <span>Resolva na tela de Ocorrências para liberar as próximas etapas e a conclusão do projeto.</span>
               </div>
 
               <!-- BLOCO DE ETAPAS DENTRO DO CHECKLIST -->
@@ -742,14 +767,32 @@ onMounted(() => {
               </div>
 
               <div class="footer-buttons">
-                <button type="button" class="btn-draft" :disabled="salvando" @click="salvarRascunho">
+                <button
+                  type="button"
+                  class="btn-draft"
+                  :disabled="salvando"
+                  @click="salvarRascunho"
+                >
                   Salvar Rascunho
                 </button>
-                <button type="button" class="btn-os" :disabled="salvando || projetoBloqueado" @click="gerarOrdemServico">
-                  <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
-                    <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zm-1 9v4h2l-3 3-3-3h2v-4h2zm1-3V3.5L18.5 8H14z" />
+                <button
+                  type="button"
+                  class="btn-complete-total"
+                  :disabled="salvando || projetoBloqueado || activeProject.statusProducao === 'CONCLUIDO'"
+                  @click="concluirTotal"
+                >
+                  <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
                   </svg>
-                  <span>{{ salvando ? 'Processando...' : 'Gerar Ordem de Serviço (OS)' }}</span>
+                  <span>
+                    {{
+                      salvando
+                        ? 'Processando...'
+                        : activeProject.statusProducao === 'CONCLUIDO'
+                          ? 'Projeto Concluído'
+                          : 'Concluir Total'
+                    }}
+                  </span>
                 </button>
               </div>
             </footer>
@@ -878,43 +921,6 @@ onMounted(() => {
   width: 1px;
   height: 28px;
   background: #E2E8F0;
-}
-
-.user-profile {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.user-info {
-  text-align: right;
-}
-
-.user-name {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: #1E293B;
-}
-
-.user-role {
-  margin: 0;
-  font-size: 11px;
-  color: #64748B;
-}
-
-.user-avatar-initials {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: #1E3A8A;
-  color: #FFFFFF;
-  font-size: 13px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid #E2E8F0;
 }
 
 /* Container Principal */
@@ -1395,7 +1401,7 @@ onMounted(() => {
 
 .btn-complete-stage:disabled {
   opacity: 0.6;
-  cursor: progress;
+  cursor: not-allowed;
 }
 
 .completed-tag {
@@ -1619,13 +1625,13 @@ onMounted(() => {
   transition: 0.15s;
 }
 
-.btn-draft:hover {
+.btn-draft:hover:not(:disabled) {
   background: #F8FAFC;
   border-color: #94A3B8;
 }
 
-.btn-os {
-  background: #1E3A8A;
+.btn-complete-total {
+  background: #10B981;
   border: none;
   color: #FFFFFF;
   font-size: 12px;
@@ -1636,18 +1642,19 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   cursor: pointer;
-  box-shadow: 0 4px 12px rgba(30, 58, 138, 0.2);
+  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.25);
   transition: 0.15s;
 }
 
-.btn-os:hover {
-  background: #1E40AF;
+.btn-complete-total:hover:not(:disabled) {
+  background: #059669;
 }
 
-.btn-os:disabled,
-.btn-draft:disabled {
-  opacity: 0.6;
-  cursor: progress;
+.btn-complete-total:disabled,
+.btn-draft:disabled,
+.step-node:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 /* Toast Flutuante */
@@ -1707,13 +1714,6 @@ onMounted(() => {
   padding-left: 18px;
 }
 
-.step-node:disabled,
-.btn-complete-stage:disabled,
-.btn-os:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 /* Responsividade */
 @media (max-width: 1180px) {
   .stepper-track {
@@ -1731,12 +1731,9 @@ onMounted(() => {
   .stepper-track {
     grid-template-columns: 1fr;
   }
-  .user-info {
-    display: none;
-  }
   .inspection-toast {
     left: 16px;
     right: 16px;
   }
 }
-</style> 
+</style>
