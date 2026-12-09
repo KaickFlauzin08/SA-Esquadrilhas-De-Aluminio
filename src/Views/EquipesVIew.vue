@@ -50,9 +50,10 @@ interface OpenProject {
   items: ProjectItem[]
 }
 
-const API_URL = import.meta.env.VITE_API_URL || 'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api'
+const API_URL =
+  import.meta.env.VITE_API_URL ||
+  'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api'
 const usuarioLogado = getUsuario()
-const nomeUsuario = computed(() => usuarioLogado?.nome || 'Gestor')
 
 function aoNavegar(menu: string) {
   console.log('Menu selecionado:', menu)
@@ -94,46 +95,71 @@ function mapearIcone(descricao: string): ItemIconType {
   return 'window'
 }
 
+async function safeFetch(url: string, headers: Record<string, string>) {
+  try {
+    const res = await fetch(url, { headers })
+    if (!res.ok) return []
+    const data = await res.json()
+    return Array.isArray(data) ? data : []
+  } catch {
+    return []
+  }
+}
+
+function extrairEquipesDoHistorico(regsProjeto: any[], todasEquipes: TeamGroup[]): TeamGroup[] {
+  const designacoes = regsProjeto
+    .filter((r: any) => (r.etapaProcesso || '').toUpperCase() === 'DESIGNACAO_EQUIPE')
+    .sort((a: any, b: any) => (b.id || 0) - (a.id || 0))
+
+  if (designacoes.length === 0) return []
+
+  const ultimaDesc: string = designacoes[0].descricao || ''
+  const matchIds = ultimaDesc.match(/\[EQUIPES_IDS:([\d,]+)\]/)
+  if (matchIds && matchIds[1]) {
+    const ids = matchIds[1]
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => !Number.isNaN(n))
+    return todasEquipes.filter((t) => ids.includes(t.id))
+  }
+
+  return todasEquipes.filter((t) => ultimaDesc.includes(t.nome))
+}
+
 async function carregarDados() {
   carregando.value = true
   try {
-    const headers = { Authorization: `Bearer ${getToken()}` }
+    const token = getToken()
+    const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {}
 
-const [resProj, resOrc, resUsu, resEquipe, resReg] = await Promise.all([
-  fetch(`${API_URL}/projeto`, { headers }),
-  fetch(`${API_URL}/orcamento`, { headers }),
-  fetch(`${API_URL}/user`, { headers }),
-  fetch(`${API_URL}/equipe`, { headers }),
-  fetch(`${API_URL}/registroobra`, { headers }),
-])
-
-    const listaProjetos = resProj.ok ? await resProj.json() : []
-    const listaOrcamentos = resOrc.ok ? await resOrc.json() : []
-    const listaUsuarios = resUsu.ok ? await resUsu.json() : []
-    const listaEquipes = resEquipe.ok ? await resEquipe.json() : []
-    const listaRegistros = resReg.ok ? await resReg.json() : []
+    const [listaProjetos, listaOrcamentos, listaUsuarios, listaEquipes, listaRegistros] =
+      await Promise.all([
+        safeFetch(`${API_URL}/projeto`, headers),
+        safeFetch(`${API_URL}/orcamento`, headers),
+        safeFetch(`${API_URL}/user`, headers),
+        safeFetch(`${API_URL}/equipe`, headers),
+        safeFetch(`${API_URL}/registroobra`, headers),
+      ])
 
     const mapaOrc = new Map<number, any>()
     for (const o of listaOrcamentos) mapaOrc.set(o.id, o)
 
-const tecnicos = listaUsuarios.filter(
-  (u: any) => u.ativo !== false && (u.perfil || '').toUpperCase() !== 'GESTOR'
-)
+    const tecnicos = listaUsuarios.filter(
+      (u: any) => u.ativo !== false && (u.perfil || '').toUpperCase() !== 'GESTOR'
+    )
 
-    // Preenche a lista de técnicos que aparece no modal "Nova Equipe"
     allTechnicians.value = tecnicos.map((u: any) => ({ id: u.id, nome: u.nome }))
 
-    // Verifica quais técnicos já estão em projetos ativos
     const tecnicosOcupados = new Set<number>()
     for (const p of listaProjetos) {
-      if (p.tecnicoId && (p.statusProducao || '').toUpperCase() !== 'CONCLUIDO') {
+      const status = (p.statusProducao || p.status || '').toUpperCase()
+      if (p.tecnicoId && status !== 'CONCLUIDO' && status !== 'FINALIZADO') {
         tecnicosOcupados.add(p.tecnicoId)
       }
     }
 
-    // Mapeia as equipes vindas do novo EquipeController
     teams.value = listaEquipes.map((eq: any) => {
-      const membros: TeamMember[] = eq.membros || []
+      const membros: TeamMember[] = Array.isArray(eq.membros) ? eq.membros : []
       const algumOcupado = membros.some((m) => tecnicosOcupados.has(m.usuarioId))
       return {
         id: eq.id,
@@ -147,10 +173,10 @@ const tecnicos = listaUsuarios.filter(
       }
     })
 
-    // Monta os projetos em aberto
-    const projetosAbertos = listaProjetos.filter(
-      (p: any) => (p.statusProducao || '').toUpperCase() !== 'CONCLUIDO'
-    )
+    const projetosAbertos = listaProjetos.filter((p: any) => {
+      const status = (p.statusProducao || p.status || '').toUpperCase()
+      return status !== 'CONCLUIDO' && status !== 'FINALIZADO'
+    })
 
     const montados: OpenProject[] = await Promise.all(
       projetosAbertos.map(async (p: any) => {
@@ -158,37 +184,40 @@ const tecnicos = listaUsuarios.filter(
         const regsProjeto = listaRegistros.filter((r: any) => r.projetoId === p.id)
         const temPendencia = regsProjeto.some((r: any) => !r.resolvido)
 
-        let itensApi: any[] = []
-        try {
-          const rItens = await fetch(`${API_URL}/orcamento/${p.orcamentoId}/itens`, { headers })
-          if (rItens.ok) itensApi = await rItens.json()
-        } catch {
-          itensApi = []
-        }
+        const itensApi = p.orcamentoId
+          ? await safeFetch(`${API_URL}/orcamento/${p.orcamentoId}/itens`, headers)
+          : []
 
-        // Se o projeto já tem um técnico vinculado, encontra a equipe dele
-        const equipeVinculada = p.tecnicoId
+        // Recupera todas as equipes já designadas no histórico ou pelo técnico vinculado
+        const equipesDoHistorico = extrairEquipesDoHistorico(regsProjeto, teams.value)
+        const equipePorTecnico = p.tecnicoId
           ? teams.value.find((t) => t.membros.some((m) => m.usuarioId === p.tecnicoId))
           : undefined
+
+        const equipesIniciais: TeamGroup[] =
+          equipesDoHistorico.length > 0
+            ? equipesDoHistorico
+            : equipePorTecnico
+              ? [equipePorTecnico]
+              : []
 
         const items: ProjectItem[] = itensApi.map((it: any) => ({
           id: `item-${it.id}`,
           rawItemId: it.id,
-          title: `${it.descricaoItem || 'Esquadria'} (${it.quantidade}x)`,
-          subtitle: `${it.tipoAbertura || 'Esquadria'} • ${it.largura}x${it.altura}mm`,
+          title: `${it.descricaoItem || 'Esquadria'} (${it.quantidade ?? 1}x)`,
+          subtitle: `${it.tipoAbertura || 'Esquadria'} • ${it.largura || 0}x${it.altura || 0}mm`,
           iconType: mapearIcone(it.descricaoItem),
-          assigned: equipeVinculada ? [{ ...equipeVinculada }] : [],
+          assigned: equipesIniciais.map((eq) => ({ ...eq })),
         }))
 
-        // Orçamento sem itens: cria um item único "obra completa" para ser possível designar a equipe
         if (items.length === 0) {
           items.push({
             id: 'item-obra',
             rawItemId: 0,
             title: 'Instalação completa da obra',
-            subtitle: 'Nenhum item cadastrado no orçamento',
+            subtitle: 'Pronta para designação de uma ou mais equipes',
             iconType: 'window',
-            assigned: equipeVinculada ? [{ ...equipeVinculada }] : [],
+            assigned: equipesIniciais.map((eq) => ({ ...eq })),
           })
         }
 
@@ -196,10 +225,10 @@ const tecnicos = listaUsuarios.filter(
         return {
           id: `#ORD-${ano}-${String(p.id).padStart(3, '0')}`,
           rawId: p.id,
-          orcamentoId: p.orcamentoId,
+          orcamentoId: p.orcamentoId ?? 0,
           tecnicoId: p.tecnicoId ?? null,
-          client: orc?.nomeCliente || `Cliente #${p.orcamentoId}`,
-          workplace: orc?.enderecoObra || `Obra Orçamento #${p.orcamentoId}`,
+          client: orc?.nomeCliente || p.nomeCliente || `Cliente #${p.orcamentoId || p.id}`,
+          workplace: orc?.enderecoObra || p.enderecoObra || `Obra #${p.id}`,
           itemsCountLabel: `${String(itensApi.length).padStart(2, '0')} Itens`,
           updatedAt: tempoRelativo(p.dataMedicaoFinal || p.dataInicioContrato),
           badge: temPendencia ? 'URGENTE' : undefined,
@@ -301,6 +330,14 @@ const activeProject = computed(() => {
   return projects.value.find((p) => p.id === selectedProjectId.value) ?? projects.value[0]!
 })
 
+const totalEquipesAlocadasNaObra = computed(() => {
+  if (!activeProject.value) return 0
+  const idsUnicos = new Set(
+    activeProject.value.items.flatMap((item) => item.assigned.map((eq) => eq.id))
+  )
+  return idsUnicos.size
+})
+
 const assignedTotal = computed(() => {
   if (!activeProject.value) return 0
   return activeProject.value.items.filter((item) => item.assigned.length > 0).length
@@ -333,7 +370,10 @@ function aoSoltarNoItem(item: ProjectItem) {
 }
 
 function alocarEquipeNoItem(item: ProjectItem, team: TeamGroup) {
-  if (item.assigned.some((a) => a.id === team.id)) return
+  if (item.assigned.some((a) => a.id === team.id)) {
+    exibirFeedback(`A equipe "${team.nome}" já está alocada neste item.`)
+    return
+  }
   item.assigned.push({ ...team })
   selectedItemId.value = item.id
 }
@@ -344,6 +384,16 @@ function alocarPorClique(team: TeamGroup) {
     activeProject.value.items.find((i) => i.id === selectedItemId.value) ??
     activeProject.value.items[0]
   if (target) alocarEquipeNoItem(target, team)
+}
+
+function alocarEquipeEmTodosOsItens(team: TeamGroup) {
+  if (!activeProject.value) return
+  activeProject.value.items.forEach((item) => {
+    if (!item.assigned.some((a) => a.id === team.id)) {
+      item.assigned.push({ ...team })
+    }
+  })
+  exibirFeedback(`Equipe "${team.nome}" adicionada a todos os itens da obra!`)
 }
 
 function removerEquipeDoItem(item: ProjectItem, teamId: number) {
@@ -371,28 +421,46 @@ async function confirmarAlocacao() {
   }
 
   try {
-    const primeiraEquipe = proj.items.flatMap((i) => i.assigned)[0]
-    const liderOuPrimeiroMembro =
-      primeiraEquipe?.membros.find((m) => m.funcaoNaEquipe === 'Líder') ??
-      primeiraEquipe?.membros[0]
+    // Coleta todas as equipes distintas alocadas nos itens do projeto
+    const mapaEquipesUnicas = new Map<number, TeamGroup>()
+    for (const item of proj.items) {
+      for (const eq of item.assigned) {
+        mapaEquipesUnicas.set(eq.id, eq)
+      }
+    }
+    const equipesSelecionadas = Array.from(mapaEquipesUnicas.values())
 
-    if (!liderOuPrimeiroMembro) {
-      exibirFeedback('Aloque uma equipe (com pelo menos 1 técnico) antes de confirmar.')
+    if (equipesSelecionadas.length === 0) {
+      exibirFeedback('Aloque pelo menos 1 equipe antes de confirmar.')
       return
     }
 
-    // Vincula o líder da equipe ao Projeto
+    const primeiraEquipe = equipesSelecionadas[0]!
+    const liderPrincipal =
+      primeiraEquipe.membros.find((m) => m.funcaoNaEquipe === 'Líder') ??
+      primeiraEquipe.membros[0]
+
+    if (!liderPrincipal) {
+      exibirFeedback('A equipe selecionada precisa ter pelo menos 1 técnico.')
+      return
+    }
+
+    // Vincula o líder principal ao Projeto
     const resProjeto = await fetch(`${API_URL}/projeto/${proj.rawId}`, {
       method: 'PUT',
       headers,
-      body: JSON.stringify({ tecnicoId: liderOuPrimeiroMembro.usuarioId }),
+      body: JSON.stringify({ tecnicoId: liderPrincipal.usuarioId }),
     })
     if (!resProjeto.ok) throw new Error(`A API recusou a designação (erro ${resProjeto.status}).`)
 
-    // Registra no histórico da obra quais equipes/técnicos foram designados
+    // Monta descrição detalhada com TODAS as equipes designadas e seus IDs
+    const idsEquipesStr = equipesSelecionadas.map((e) => e.id).join(',')
+    const nomesEquipesStr = equipesSelecionadas.map((e) => e.nome).join(', ')
     const resumo = proj.items
       .map((it) => {
-        const eqNomes = it.assigned.map((e) => `${e.nome} (${e.membros.map((m) => m.nome).join(', ')})`).join('; ')
+        const eqNomes = it.assigned
+          .map((e) => `${e.nome} (${e.membros.map((m) => m.nome).join(', ')})`)
+          .join('; ')
         return `${it.title}: ${eqNomes || 'Pendente'}`
       })
       .join(' | ')
@@ -405,14 +473,16 @@ async function confirmarAlocacao() {
         usuarioId: usuarioLogado?.id || 1,
         etapaProcesso: 'DESIGNACAO_EQUIPE',
         tipoOcorrencia: 'NENHUMA',
-        descricao: `Equipes designadas para ${proj.id} -> ${resumo}`,
+        descricao: `Equipes designadas (${nomesEquipesStr}) para ${proj.id} -> ${resumo} [EQUIPES_IDS:${idsEquipesStr}]`,
         fotoUrl: '',
         resolvido: true,
       }),
     })
 
     await carregarDados()
-    exibirFeedback(`Alocação confirmada! OS ${proj.id} enviada para a equipe.`)
+    exibirFeedback(
+      `Alocação confirmada! ${equipesSelecionadas.length} equipe(s) designada(s) para ${proj.id}.`
+    )
   } catch (err) {
     console.error(err)
     exibirFeedback('Erro ao salvar alocação.')
@@ -425,7 +495,7 @@ function exibirFeedback(msg: string) {
   feedbackMessage.value = msg
   setTimeout(() => {
     feedbackMessage.value = null
-  }, 3500)
+  }, 4000)
 }
 
 onMounted(() => {
@@ -487,6 +557,10 @@ onMounted(() => {
             <div class="projects-list">
               <p v-if="carregando" class="empty-msg">Carregando obras...</p>
 
+              <p v-else-if="filteredProjects.length === 0" class="empty-msg">
+                Nenhuma obra em aberto no momento.
+              </p>
+
               <div
                 v-else
                 v-for="project in filteredProjects"
@@ -528,6 +602,9 @@ onMounted(() => {
                 <div class="allocation-title-row">
                   <h2>Painel de Alocação</h2>
                   <span class="project-tag">{{ activeProject.id }}</span>
+                  <span v-if="totalEquipesAlocadasNaObra > 0" class="teams-counter-tag">
+                    {{ totalEquipesAlocadasNaObra }} equipe(s) na obra
+                  </span>
                 </div>
                 <p class="allocation-location">
                   <span>{{ activeProject.workplace }} • {{ activeProject.client }}</span>
@@ -586,7 +663,9 @@ onMounted(() => {
                         </div>
                       </div>
 
-                      <span v-if="item.assigned.length > 0" class="item-status-pill allocated">ALOCADO</span>
+                      <span v-if="item.assigned.length > 0" class="item-status-pill allocated">
+                        {{ item.assigned.length }} EQUIPE(S)
+                      </span>
                       <span v-else class="item-status-pill pending">PENDENTE</span>
                     </div>
 
@@ -607,8 +686,12 @@ onMounted(() => {
                       </div>
                     </div>
 
-                    <div v-else class="drop-target-box">
-                      Arraste uma equipe aqui ou clique nela ao lado para alocar
+                    <div class="drop-target-box">
+                      {{
+                        item.assigned.length > 0
+                          ? '+ Arraste outra equipe ou clique ao lado para adicionar mais equipes'
+                          : 'Arraste uma ou mais equipes aqui ou clique nelas ao lado para alocar'
+                      }}
                     </div>
                   </div>
                 </div>
@@ -639,17 +722,28 @@ onMounted(() => {
                     @dragstart="aoIniciarArrasto($event, team)"
                     @click="alocarPorClique(team)"
                   >
-                    <div class="collab-left">
-                      <div class="collab-avatar-initials">{{ team.membros.length }}T</div>
-                      <div>
-                        <p class="collab-name">{{ team.nome }}</p>
-                        <p class="collab-members-sub">
-                          {{ team.membros.map((m) => m.nome).join(' • ') }}
-                        </p>
-                        <p :class="['collab-status', team.available ? 'text-green' : 'text-amber']">
-                          {{ team.statusText }}
-                        </p>
+                    <div class="collab-row-between">
+                      <div class="collab-left">
+                        <div class="collab-avatar-initials">{{ team.membros.length }}T</div>
+                        <div>
+                          <p class="collab-name">{{ team.nome }}</p>
+                          <p class="collab-members-sub">
+                            {{ team.membros.map((m) => m.nome).join(' • ') }}
+                          </p>
+                          <p :class="['collab-status', team.available ? 'text-green' : 'text-amber']">
+                            {{ team.statusText }}
+                          </p>
+                        </div>
                       </div>
+
+                      <button
+                        type="button"
+                        class="btn-add-all-items"
+                        title="Adicionar esta equipe em todos os itens da obra"
+                        @click.stop="alocarEquipeEmTodosOsItens(team)"
+                      >
+                        + Obra toda
+                      </button>
                     </div>
                   </div>
 
@@ -665,7 +759,7 @@ onMounted(() => {
                 <div>
                   <p class="sync-title">Sincronização com Mobile</p>
                   <p class="sync-subtitle">
-                    {{ feedbackMessage ?? 'Equipes receberão a OS em tempo real' }}
+                    {{ feedbackMessage ?? 'Todas as equipes alocadas receberão a OS em tempo real' }}
                   </p>
                 </div>
               </div>
@@ -679,6 +773,18 @@ onMounted(() => {
                 </button>
               </div>
             </footer>
+          </section>
+
+          <!-- Estado vazio quando não há projetos abertos -->
+          <section v-else class="card empty-allocation-panel">
+            <h3>{{ carregando ? 'Carregando projetos...' : 'Nenhuma obra aguardando designação' }}</h3>
+            <p>
+              {{
+                carregando
+                  ? 'Buscando projetos e equipes cadastradas...'
+                  : 'Todos os projetos em aberto já foram concluídos ou ainda não há obras cadastradas.'
+              }}
+            </p>
           </section>
         </div>
       </div>
@@ -850,42 +956,6 @@ onMounted(() => {
   width: 1px;
   height: 28px;
   background: #E2E8F0;
-}
-
-.user-profile {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.user-info {
-  text-align: right;
-}
-
-.user-name {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: #1E293B;
-}
-
-.user-role {
-  margin: 0;
-  font-size: 11px;
-  color: #64748B;
-}
-
-.user-avatar-initials {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: #1E3A8A;
-  color: #FFFFFF;
-  font-size: 13px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .content-container {
@@ -1062,6 +1132,23 @@ onMounted(() => {
   flex-direction: column;
 }
 
+.empty-allocation-panel {
+  padding: 56px 24px;
+  text-align: center;
+  color: #64748B;
+}
+
+.empty-allocation-panel h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  color: #1E293B;
+}
+
+.empty-allocation-panel p {
+  margin: 0;
+  font-size: 13px;
+}
+
 .allocation-header {
   padding: 24px 28px 20px;
   border-bottom: 1px solid #F1F5F9;
@@ -1073,7 +1160,8 @@ onMounted(() => {
 .allocation-title-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .allocation-title-row h2 {
@@ -1086,6 +1174,15 @@ onMounted(() => {
   background: #EFF6FF;
   color: #1E3A8A;
   border: 1px solid #DBEAFE;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.teams-counter-tag {
+  background: #DCFCE7;
+  color: #15803D;
   font-size: 10px;
   font-weight: 700;
   padding: 4px 10px;
@@ -1234,6 +1331,7 @@ onMounted(() => {
   font-weight: 800;
   padding: 4px 10px;
   border-radius: 999px;
+  align-self: flex-start;
 }
 
 .item-status-pill.allocated {
@@ -1290,7 +1388,7 @@ onMounted(() => {
   border: 1.5px dashed #CBD5E1;
   border-radius: 10px;
   background: #FAFBFD;
-  padding: 12px;
+  padding: 10px 12px;
   text-align: center;
   font-size: 11px;
   color: #94A3B8;
@@ -1308,10 +1406,35 @@ onMounted(() => {
   border-color: #93C5FD;
 }
 
+.collab-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .collab-left {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.btn-add-all-items {
+  background: #EFF6FF;
+  color: #1E3A8A;
+  border: 1px solid #BFDBFE;
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.btn-add-all-items:hover {
+  background: #1E3A8A;
+  color: #FFFFFF;
 }
 
 .collab-avatar-initials {

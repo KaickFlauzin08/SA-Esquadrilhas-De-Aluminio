@@ -57,6 +57,10 @@ interface Order {
   prazoEntrega: string
   valor: number
   bloqueado: boolean
+  responsible: string
+  lastUpdate: string
+  notes: string
+  dataInicioRaw: string
 }
 
 interface CriticalAlert {
@@ -68,7 +72,13 @@ interface CriticalAlert {
   dotColor: string
 }
 
-/* ---------- Etapas do Projeto ---------- */
+interface MonthlyProductivity {
+  month: string
+  projetado: number
+  realizado: number
+}
+
+/* ---------- Etapas do Projeto (Mantidas da Home) ---------- */
 const ETAPAS: EtapaChecklist[] = [
   {
     codigo: 'AGUARDANDO_MEDICAO',
@@ -118,12 +128,13 @@ const API_URL =
   'https://metalicasapi-b4hsf7d3g3czf4fp.chilecentral-01.azurewebsites.net/api'
 
 const usuarioLogado = getUsuario()
-const nomeUsuario = computed(() => usuarioLogado?.nome || 'Usuário')
+const nomeUsuario = computed(() => usuarioLogado?.nome || 'Gestor')
 
 function aoNavegar(menu: string) {
   console.log('Menu selecionado:', menu)
 }
 
+/* ---------- Estados Gerais e Filtros ---------- */
 const searchQuery = ref<string>('')
 const activeTab = ref<TabFilter>('todos')
 const currentPage = ref<number>(1)
@@ -131,6 +142,17 @@ const pageSize = 6
 const showModal = ref<boolean>(false)
 const salvandoPedido = ref<boolean>(false)
 const carregando = ref<boolean>(false)
+
+// Filtros vindos dos Relatórios
+const hoje = new Date()
+const inicioMes = new Date(hoje.getFullYear(), hoje.getMonth(), 1)
+const dateRange = ref<string>(
+  `${inicioMes.toLocaleDateString('pt-BR')} - ${hoje.toLocaleDateString('pt-BR')}`
+)
+const showAdvancedFilters = ref<boolean>(false)
+const minProgressFilter = ref<number>(0)
+const apenasBloqueados = ref<boolean>(false)
+const hoveredBar = ref<MonthlyProductivity | null>(null)
 
 /* ---------- Modal de Etapas / Detalhes do Pedido ---------- */
 const pedidoSelecionado = ref<Order | null>(null)
@@ -168,7 +190,7 @@ const etapaAtualObj = computed<EtapaChecklist>(() => ETAPAS[etapaIdx.value]!)
 const obraConcluida = computed(() => pedidoSelecionado.value?.statusApi === 'CONCLUIDO')
 const pedidoBloqueado = computed(() => pedidoSelecionado.value?.bloqueado ?? false)
 
-// Campos do modal (compatíveis com CriarOrcamentoDto)
+// Campos do modal de novo pedido
 const novoPedido = ref({
   nomeCliente: '',
   telefoneCliente: '',
@@ -176,9 +198,9 @@ const novoPedido = ref({
   prazoDias: 45,
 })
 
-// Abas coerentes com as 5 etapas
+// Abas coerentes com as 5 etapas da Home
 const tabs = computed<{ key: TabFilter; label: string; count?: number }[]>(() => [
-  { key: 'todos', label: 'Todos' },
+  { key: 'todos', label: 'Todos', count: totalPedidos.value },
   { key: 'medicao', label: ETAPAS[0]!.titulo, count: qtdMedicao.value },
   { key: 'producao', label: ETAPAS[1]!.titulo, count: qtdProducao.value },
   { key: 'liberacao', label: ETAPAS[2]!.titulo, count: qtdExpedicao.value },
@@ -188,6 +210,9 @@ const tabs = computed<{ key: TabFilter; label: string; count?: number }[]>(() =>
 
 const orders = ref<Order[]>([])
 const totalOrcamentos = ref<number>(0)
+const itensProduzidosKpi = ref<number>(0)
+const embargosKpi = ref<number>(0)
+const monthlyData = ref<MonthlyProductivity[]>([])
 
 // KPIs reais vindos da API
 const totalPedidos = computed(() => orders.value.length)
@@ -203,7 +228,7 @@ const criticalAlerts = computed<CriticalAlert[]>(() => {
   return orders.value
     .filter((o) => o.progress >= 80 && o.statusKey !== 'concluido')
     .sort((a, b) => b.progress - a.progress)
-    .slice(0, 3)
+    .slice(0, 4)
     .map((o) => ({
       id: o.id,
       days:
@@ -246,13 +271,13 @@ function mapearStatusKey(codigo: string): StatusKey {
 
 function calcularCiclo(inicioIso: string, fimIso?: string | null, concluido?: boolean) {
   const inicio = new Date(inicioIso)
-  const hoje = new Date()
+  const hojeRef = new Date()
   const fim = fimIso ? new Date(fimIso) : new Date(inicio.getTime() + 45 * 24 * 60 * 60 * 1000)
 
   const msPorDia = 1000 * 60 * 60 * 24
   const totalDias = Math.max(1, Math.round((fim.getTime() - inicio.getTime()) / msPorDia))
-  const diasPassados = Math.max(1, Math.round((hoje.getTime() - inicio.getTime()) / msPorDia))
-  const diasRestantes = Math.round((fim.getTime() - hoje.getTime()) / msPorDia)
+  const diasPassados = Math.max(1, Math.round((hojeRef.getTime() - inicio.getTime()) / msPorDia))
+  const diasRestantes = Math.round((fim.getTime() - hojeRef.getTime()) / msPorDia)
 
   if (concluido) {
     return {
@@ -271,35 +296,67 @@ function calcularCiclo(inicioIso: string, fimIso?: string | null, concluido?: bo
 }
 
 const moeda = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' })
+
 function formatarData(iso: string) {
   if (!iso) return '—'
   const [a, m, d] = iso.split('-')
   return `${d}/${m}/${a}`
 }
 
-async function carregarDashboard() {
+function formatarDataCurta(iso?: string | null): string {
+  if (!iso) return 'Recente'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return 'Recente'
+  return d.toLocaleDateString('pt-BR', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  })
+}
+
+async function safeFetch(url: string, headers: Record<string, string>) {
+  try {
+    const res = await fetch(url, { headers })
+    if (!res.ok) return []
+    const data = await res.json()
+    return Array.isArray(data) ? data : []
+  } catch {
+    return []
+  }
+}
+
+async function carregarTudo() {
   carregando.value = true
   try {
-    const headers = {
-      Authorization: `Bearer ${getToken()}`,
-    }
+    const token = getToken()
+    const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {}
 
-    const [resProjetos, resOrcamentos, resRegistros] = await Promise.all([
-      fetch(`${API_URL}/projeto`, { headers }),
-      fetch(`${API_URL}/orcamento`, { headers }),
-      fetch(`${API_URL}/registroobra`, { headers }),
+    const [projetos, orcamentos, listaRegistros, listaUsuarios] = await Promise.all([
+      safeFetch(`${API_URL}/projeto`, headers) as Promise<ProjetoApi[]>,
+      safeFetch(`${API_URL}/orcamento`, headers) as Promise<OrcamentoApi[]>,
+      safeFetch(`${API_URL}/registroobra`, headers),
+      safeFetch(`${API_URL}/user`, headers),
     ])
 
-    const projetos: ProjetoApi[] = resProjetos.ok ? await resProjetos.json() : []
-    const orcamentos: OrcamentoApi[] = resOrcamentos.ok ? await resOrcamentos.json() : []
-    const listaRegistros: any[] = resRegistros.ok ? await resRegistros.json() : []
-
     totalOrcamentos.value = orcamentos.length
+    embargosKpi.value = listaRegistros.filter((r: any) => !r.resolvido).length
 
     const mapaOrcamentos = new Map<number, OrcamentoApi>()
-    for (const orc of orcamentos) {
-      mapaOrcamentos.set(orc.id, orc)
-    }
+    for (const orc of orcamentos) mapaOrcamentos.set(orc.id, orc)
+
+    const mapaUsuarios = new Map<number, string>()
+    for (const u of listaUsuarios) mapaUsuarios.set(u.id, u.nome)
+
+    // Soma quantidade total de esquadrias dos orçamentos vinculados
+    let totalItens = 0
+    await Promise.all(
+      projetos.map(async (p) => {
+        if (!p.orcamentoId) return
+        const itens = await safeFetch(`${API_URL}/orcamento/${p.orcamentoId}/itens`, headers)
+        totalItens += itens.reduce((acc: number, it: any) => acc + (Number(it.quantidade) || 1), 0)
+      })
+    )
+    itensProduzidosKpi.value = totalItens
 
     orders.value = projetos
       .map((proj) => {
@@ -312,6 +369,11 @@ async function carregarDashboard() {
           proj.prazoFinalEntrega || orc?.prazoEstimado,
           statusKey === 'concluido'
         )
+
+        const regsProjeto = listaRegistros
+          .filter((r: any) => r.projetoId === proj.id)
+          .sort((a: any, b: any) => (b.id || 0) - (a.id || 0))
+        const ultimoReg = regsProjeto[0]
 
         return {
           id: `#ORD-${proj.id}`,
@@ -329,15 +391,101 @@ async function carregarDashboard() {
           diasRestantes: ciclo.diasRestantes,
           prazoEntrega: (proj.prazoFinalEntrega || orc?.prazoEstimado || '').slice(0, 10),
           valor: Number(orc?.valorTotal || 0),
-          bloqueado: listaRegistros.some((r: any) => r.projetoId === proj.id && !r.resolvido),
+          bloqueado: regsProjeto.some((r: any) => !r.resolvido),
+          responsible: proj.tecnicoId ? mapaUsuarios.get(proj.tecnicoId) || 'Técnico alocado' : 'Não atribuído',
+          lastUpdate: formatarDataCurta(ultimoReg?.dataRegistro || proj.dataMedicaoFinal || proj.dataInicioContrato),
+          notes:
+            ultimoReg?.descricao ||
+            `Projeto na Etapa ${etapa.numero} (${etapa.titulo}) sem ocorrências impeditivas.`,
+          dataInicioRaw: proj.dataInicioContrato,
         }
       })
       .sort((a, b) => b.rawId - a.rawId)
+
+    // Série dos últimos 6 meses para o gráfico de barras
+    const nomesMeses = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez']
+    const mesesSerie: MonthlyProductivity[] = []
+
+    for (let i = 5; i >= 0; i--) {
+      const refDate = new Date(hoje.getFullYear(), hoje.getMonth() - i, 1)
+      const mesIdx = refDate.getMonth()
+      const anoRef = refDate.getFullYear()
+
+      const projMes = projetos.filter((p) => {
+        const dt = new Date(p.dataInicioContrato)
+        return !Number.isNaN(dt.getTime()) && dt.getMonth() === mesIdx && dt.getFullYear() === anoRef
+      })
+
+      const concluidosMes = projMes.filter(
+        (p) => (p.statusProducao || '').toUpperCase() === 'CONCLUIDO'
+      )
+
+      mesesSerie.push({
+        month: nomesMeses[mesIdx]!,
+        projetado: projMes.length * 10,
+        realizado: concluidosMes.length * 10,
+      })
+    }
+
+    monthlyData.value = mesesSerie
   } catch (err) {
     console.error('Erro ao carregar dados do dashboard:', err)
   } finally {
     carregando.value = false
   }
+}
+
+/* ---------- Gráfico Donut Dinâmico (baseado nas 5 Etapas da Home) ---------- */
+const donutStats = computed(() => {
+  const total = orders.value.length || 1
+  const circunferencia = 415
+
+  const lenConcluido = Math.round((qtdConcluido.value / total) * circunferencia)
+  const lenProducao = Math.round((qtdProducao.value / total) * circunferencia)
+  const lenExpedicaoInstalacao = Math.round((qtdProntoInstalacao.value / total) * circunferencia)
+  const lenMedicao = Math.max(0, circunferencia - lenConcluido - lenProducao - lenExpedicaoInstalacao)
+
+  return {
+    concluido: { len: lenConcluido, offset: 0, count: qtdConcluido.value },
+    expedicaoInstalacao: {
+      len: lenExpedicaoInstalacao,
+      offset: -lenConcluido,
+      count: qtdProntoInstalacao.value,
+    },
+    producao: {
+      len: lenProducao,
+      offset: -(lenConcluido + lenExpedicaoInstalacao),
+      count: qtdProducao.value,
+    },
+    medicao: {
+      len: lenMedicao,
+      offset: -(lenConcluido + lenExpedicaoInstalacao + lenProducao),
+      count: qtdMedicao.value,
+    },
+  }
+})
+
+const maxChartValue = computed(() => {
+  const maior = Math.max(
+    40,
+    ...monthlyData.value.flatMap((m) => [m.projetado, m.realizado])
+  )
+  return Math.ceil(maior / 10) * 10
+})
+
+const yTicks = computed(() => {
+  const step = Math.round(maxChartValue.value / 4)
+  return [maxChartValue.value, step * 3, step * 2, step, 0]
+})
+
+function barHeight(value: number): number {
+  const chartHeight = 190
+  return Math.round((value / maxChartValue.value) * chartHeight)
+}
+
+function barY(value: number): number {
+  const baselineY = 210
+  return baselineY - barHeight(value)
 }
 
 /* ---------- Abrir Modal de Etapas do Pedido ---------- */
@@ -358,7 +506,7 @@ async function abrirEtapasPedido(order: Order) {
   }
 }
 
-/* ---------- Concluir Etapa Atual (Sincroniza com Projeto e RegistroObra) ---------- */
+/* ---------- Concluir Etapa Atual ---------- */
 async function concluirEtapaAtual() {
   const p = pedidoSelecionado.value
   const etapa = etapaAtualObj.value
@@ -399,7 +547,7 @@ async function concluirEtapaAtual() {
     })
 
     observacaoEtapa.value = ''
-    await carregarDashboard()
+    await carregarTudo()
     pedidoSelecionado.value = orders.value.find((x) => x.rawId === p.rawId) ?? null
   } catch (err) {
     console.error('Erro ao concluir etapa:', err)
@@ -417,8 +565,11 @@ const filteredOrders = computed<Order[]>(() => {
       order.id.toLowerCase().includes(q) ||
       order.client.toLowerCase().includes(q) ||
       order.obra.toLowerCase().includes(q) ||
-      order.etapaTitulo.toLowerCase().includes(q)
-    return matchesTab && matchesQuery
+      order.etapaTitulo.toLowerCase().includes(q) ||
+      order.responsible.toLowerCase().includes(q)
+    const matchesProgress = order.progress >= minProgressFilter.value
+    const matchesBlocked = !apenasBloqueados.value || order.bloqueado
+    return matchesTab && matchesQuery && matchesProgress && matchesBlocked
   })
 })
 
@@ -429,7 +580,6 @@ const paginatedOrders = computed<Order[]>(() => {
   return filteredOrders.value.slice(start, start + pageSize)
 })
 
-// Cria o orçamento e aprova imediatamente para gerar o Projeto no banco via OrcamentoController
 async function addOrder() {
   if (!novoPedido.value.nomeCliente.trim() || salvandoPedido.value) return
 
@@ -476,7 +626,7 @@ async function addOrder() {
       }),
     })
 
-    await carregarDashboard()
+    await carregarTudo()
 
     novoPedido.value = {
       nomeCliente: '',
@@ -492,8 +642,12 @@ async function addOrder() {
   }
 }
 
+function exportarPdf() {
+  window.print()
+}
+
 onMounted(() => {
-  carregarDashboard()
+  carregarTudo()
 })
 </script>
 
@@ -505,6 +659,11 @@ onMounted(() => {
       <!-- Top Navbar -->
       <header class="topbar">
         <div class="topbar-inner">
+          <div class="topbar-title-group">
+            <h1 class="page-title">Dashboard</h1>
+            <span class="title-badge">SA</span>
+          </div>
+
           <div class="search-box">
             <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z" />
@@ -512,23 +671,41 @@ onMounted(() => {
             <input
               v-model="searchQuery"
               type="text"
-              placeholder="Buscar pedidos, clientes, obras ou etapas..."
+              placeholder="Buscar pedidos, clientes, obras, etapas ou técnicos..."
               @input="currentPage = 1"
             />
           </div>
 
           <div class="topbar-actions">
-            <button type="button" class="icon-btn" aria-label="Atualizar dados" @click="carregarDashboard" title="Atualizar">
+            <button
+              type="button"
+              :class="['btn-outline', { active: showAdvancedFilters }]"
+              @click="showAdvancedFilters = !showAdvancedFilters"
+            >
+              <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M3 4h18l-7 8.5V19l-4 2v-8.5L3 4z" />
+              </svg>
+              <span>Filtros</span>
+            </button>
+
+            <button type="button" class="btn-primary" @click="exportarPdf">
+              <svg width="15" height="15" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zm-1 9v4h2l-3 3-3-3h2v-4h2zm1-3V3.5L18.5 8H14z" />
+              </svg>
+              <span>Exportar PDF</span>
+            </button>
+
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label="Atualizar dados"
+              @click="carregarTudo"
+              title="Atualizar dados"
+            >
               <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
               </svg>
-              <span v-if="criticalAlerts.length > 0" class="notif-dot"></span>
-            </button>
-
-            <button type="button" class="icon-btn" aria-label="Projetos" @click="router.push('/projetos')">
-              <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-              </svg>
+              <span v-if="criticalAlerts.length > 0 || embargosKpi > 0" class="notif-dot"></span>
             </button>
 
             <div class="divider"></div>
@@ -538,9 +715,45 @@ onMounted(() => {
         </div>
       </header>
 
-      <!-- Conteúdo do Dashboard -->
+      <!-- Conteúdo Unificado -->
       <div class="dashboard-container">
-        <!-- Linha 1: 4 Cards de KPI -->
+        <!-- Painel Expansível de Filtros Avançados -->
+        <section v-if="showAdvancedFilters" class="card advanced-panel">
+          <div class="advanced-left">
+            <div class="date-input-box">
+              <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+              </svg>
+              <input v-model="dateRange" type="text" aria-label="Período" />
+            </div>
+
+            <div class="advanced-field">
+              <label>Progresso mínimo: <strong>{{ minProgressFilter }}%</strong></label>
+              <input v-model.number="minProgressFilter" type="range" min="0" max="100" step="5" @input="currentPage = 1" />
+            </div>
+
+            <label class="checkbox-inline">
+              <input v-model="apenasBloqueados" type="checkbox" @change="currentPage = 1" />
+              <span>Somente bloqueados ({{ embargosKpi }})</span>
+            </label>
+          </div>
+
+          <button
+            type="button"
+            class="reset-filter-btn"
+            @click="
+              minProgressFilter = 0;
+              apenasBloqueados = false;
+              activeTab = 'todos';
+              searchQuery = '';
+              currentPage = 1;
+            "
+          >
+            Limpar filtros
+          </button>
+        </section>
+
+        <!-- Linha 1: 6 Cards de KPI (Etapas da Home + Métricas dos Relatórios) -->
         <section class="kpi-grid">
           <div class="card kpi-card">
             <div class="kpi-top">
@@ -594,15 +807,28 @@ onMounted(() => {
             <p class="kpi-label">{{ ETAPAS[2]!.titulo }} / {{ ETAPAS[3]!.titulo }}</p>
             <p class="kpi-value">{{ qtdProntoInstalacao }}</p>
           </div>
+
+          <div class="card kpi-card">
+            <div class="kpi-top">
+              <div class="kpi-icon amber">
+                <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
+                  <path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z" />
+                </svg>
+              </div>
+              <span class="pill red">{{ embargosKpi }} pend.</span>
+            </div>
+            <p class="kpi-label">Embargos Ativos</p>
+            <p class="kpi-value">{{ embargosKpi }}</p>
+          </div>
         </section>
 
-        <!-- Linha 2: Tabela Gestão de Pedidos + Painel Prazos Críticos -->
+        <!-- Linha 2: Tabela Gestão de Pedidos (com Steppers) + Painel Prazos Críticos -->
         <section class="middle-grid">
           <div class="card table-card">
             <div class="table-header">
               <div>
-                <h2 class="section-title">Gestão de Pedidos</h2>
-                <p class="section-subtitle">Acompanhamento das etapas do projeto</p>
+                <h2 class="section-title">Gestão de Pedidos & Etapas</h2>
+                <p class="section-subtitle">Acompanhamento operacional das 5 etapas do projeto</p>
               </div>
 
               <div class="tabs-group">
@@ -624,15 +850,16 @@ onMounted(() => {
                 <thead>
                   <tr>
                     <th>ID Pedido</th>
-                    <th>Cliente</th>
+                    <th>Cliente / Obra</th>
                     <th>Etapa / Status</th>
+                    <th>Responsável</th>
                     <th>Prazo (Ciclo)</th>
                     <th class="text-right">Ações</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-if="carregando">
-                    <td colspan="5" class="empty-row">Carregando projetos da API...</td>
+                    <td colspan="6" class="empty-row">Carregando projetos da API...</td>
                   </tr>
                   <tr v-else v-for="order in paginatedOrders" :key="order.id">
                     <td class="order-id">{{ order.id }}</td>
@@ -646,9 +873,14 @@ onMounted(() => {
                       </div>
                     </td>
                     <td>
-                      <span :class="['status-badge', `status-${order.statusKey}`]">
-                        Etapa {{ order.etapaNumero }} • {{ order.etapaTitulo }}
-                      </span>
+                      <div class="status-cell-wrap">
+                        <span :class="['status-badge', `status-${order.statusKey}`]">
+                          Etapa {{ order.etapaNumero }} • {{ order.etapaTitulo }}
+                        </span>
+                        <span v-if="order.bloqueado" class="blocked-pill" title="Ocorrência em aberto">
+                          🔒 Bloqueado
+                        </span>
+                      </div>
 
                       <!-- Mini stepper das 5 etapas -->
                       <div
@@ -669,6 +901,10 @@ onMounted(() => {
                         ></span>
                       </div>
                     </td>
+                    <td class="resp-cell">
+                      <span class="resp-name">{{ order.responsible }}</span>
+                      <small class="resp-date">{{ order.lastUpdate }}</small>
+                    </td>
                     <td class="progress-cell">
                       <div class="progress-info">
                         <span>{{ order.cycleText }}</span>
@@ -684,18 +920,16 @@ onMounted(() => {
                     <td class="text-right">
                       <button
                         type="button"
-                        class="dots-btn"
+                        class="details-btn"
                         title="Gerenciar etapas do projeto"
                         @click="abrirEtapasPedido(order)"
                       >
-                        <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
-                          <path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" />
-                        </svg>
+                        Etapas
                       </button>
                     </td>
                   </tr>
                   <tr v-if="!carregando && paginatedOrders.length === 0">
-                    <td colspan="5" class="empty-row">
+                    <td colspan="6" class="empty-row">
                       Nenhum pedido encontrado para o filtro selecionado.
                     </td>
                   </tr>
@@ -758,7 +992,184 @@ onMounted(() => {
           </aside>
         </section>
 
-        <!-- Linha 3: CTA Novo Pedido + Estoque de Alumínio + NPS Clientes -->
+        <!-- Linha 3: Gráficos Analíticos (vindos da tela de Relatórios) -->
+        <section class="charts-grid">
+          <!-- Gráfico de Barras: Produtividade Mensal -->
+          <div class="card chart-card">
+            <div class="chart-header">
+              <h2 class="section-title">Produtividade Mensal (Índice de Projetos)</h2>
+
+              <div class="bar-legend">
+                <span class="legend-item">
+                  <i class="legend-box navy"></i>
+                  Projetado
+                </span>
+                <span class="legend-item">
+                  <i class="legend-box sky"></i>
+                  Realizado
+                </span>
+              </div>
+            </div>
+
+            <div class="bar-chart-wrapper">
+              <div v-if="hoveredBar" class="chart-tooltip">
+                <strong>{{ hoveredBar.month }}</strong>: Projetado {{ hoveredBar.projetado }} | Realizado {{ hoveredBar.realizado }}
+              </div>
+
+              <svg viewBox="0 0 640 245" class="bar-svg" role="img" aria-label="Gráfico de Produtividade Mensal">
+                <g v-for="tick in yTicks" :key="tick">
+                  <text
+                    x="34"
+                    :y="barY(tick) + 4"
+                    text-anchor="end"
+                    fill="#94A3B8"
+                    font-size="11"
+                    font-family="sans-serif"
+                  >
+                    {{ tick }}
+                  </text>
+                  <line
+                    x1="46"
+                    :y1="barY(tick)"
+                    x2="620"
+                    :y2="barY(tick)"
+                    :stroke="tick === 0 ? '#CBD5E1' : '#F1F5F9'"
+                    stroke-width="1"
+                  />
+                </g>
+
+                <g
+                  v-for="(item, index) in monthlyData"
+                  :key="item.month"
+                  :transform="`translate(${66 + index * 92}, 0)`"
+                  class="bar-group"
+                  @mouseenter="hoveredBar = item"
+                  @mouseleave="hoveredBar = null"
+                >
+                  <rect
+                    x="0"
+                    :y="barY(item.projetado)"
+                    width="34"
+                    :height="Math.max(4, barHeight(item.projetado))"
+                    rx="3"
+                    fill="#1E3A8A"
+                  />
+                  <rect
+                    x="36"
+                    :y="barY(item.realizado)"
+                    width="34"
+                    :height="Math.max(4, barHeight(item.realizado))"
+                    rx="3"
+                    fill="#8CC5FC"
+                  />
+                  <text
+                    x="35"
+                    y="232"
+                    text-anchor="middle"
+                    fill="#64748B"
+                    font-size="11"
+                    font-family="sans-serif"
+                  >
+                    {{ item.month }}
+                  </text>
+                </g>
+              </svg>
+            </div>
+          </div>
+
+          <!-- Gráfico Donut: Distribuição por Etapas -->
+          <div class="card chart-card donut-card">
+            <div class="chart-header">
+              <h2 class="section-title">Distribuição por Etapas</h2>
+            </div>
+
+            <div class="donut-body">
+              <svg viewBox="0 0 200 200" class="donut-svg" role="img" aria-label="Distribuição por Etapas">
+                <circle
+                  cx="100"
+                  cy="100"
+                  r="66"
+                  fill="none"
+                  stroke="#F1F5F9"
+                  stroke-width="26"
+                />
+                <!-- Concluído -->
+                <circle
+                  cx="100"
+                  cy="100"
+                  r="66"
+                  fill="none"
+                  stroke="#10B981"
+                  stroke-width="26"
+                  :stroke-dasharray="`${donutStats.concluido.len} 415`"
+                  :stroke-dashoffset="donutStats.concluido.offset"
+                  transform="rotate(-90 100 100)"
+                />
+                <!-- Expedição / Instalação -->
+                <circle
+                  cx="100"
+                  cy="100"
+                  r="66"
+                  fill="none"
+                  stroke="#9333EA"
+                  stroke-width="26"
+                  :stroke-dasharray="`${donutStats.expedicaoInstalacao.len} 415`"
+                  :stroke-dashoffset="donutStats.expedicaoInstalacao.offset"
+                  transform="rotate(-90 100 100)"
+                />
+                <!-- Produção -->
+                <circle
+                  cx="100"
+                  cy="100"
+                  r="66"
+                  fill="none"
+                  stroke="#2563EB"
+                  stroke-width="26"
+                  :stroke-dasharray="`${donutStats.producao.len} 415`"
+                  :stroke-dashoffset="donutStats.producao.offset"
+                  transform="rotate(-90 100 100)"
+                />
+                <!-- Medição Final -->
+                <circle
+                  cx="100"
+                  cy="100"
+                  r="66"
+                  fill="none"
+                  stroke="#EAB308"
+                  stroke-width="26"
+                  :stroke-dasharray="`${donutStats.medicao.len} 415`"
+                  :stroke-dashoffset="donutStats.medicao.offset"
+                  transform="rotate(-90 100 100)"
+                />
+              </svg>
+
+              <div class="donut-legend">
+                <div class="legend-row">
+                  <span class="legend-item">
+                    <i class="legend-box yellow"></i>
+                    Medição ({{ donutStats.medicao.count }})
+                  </span>
+                  <span class="legend-item">
+                    <i class="legend-box blue"></i>
+                    Produção ({{ donutStats.producao.count }})
+                  </span>
+                </div>
+                <div class="legend-row">
+                  <span class="legend-item">
+                    <i class="legend-box purple"></i>
+                    Exp./Inst. ({{ donutStats.expedicaoInstalacao.count }})
+                  </span>
+                  <span class="legend-item">
+                    <i class="legend-box green"></i>
+                    Concluído ({{ donutStats.concluido.count }})
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Linha 4: CTA Novo Pedido + Estoque de Alumínio + NPS Clientes -->
         <section class="bottom-grid">
           <div class="cta-card">
             <div class="cta-watermark">
@@ -895,9 +1306,11 @@ onMounted(() => {
           <div class="modal-details">
             <p><strong>Cliente:</strong> {{ pedidoSelecionado.client }}</p>
             <p><strong>Obra:</strong> {{ pedidoSelecionado.obra || 'Não informada' }}</p>
+            <p><strong>Responsável:</strong> {{ pedidoSelecionado.responsible }}</p>
             <p><strong>Etapa Atual:</strong> Etapa {{ pedidoSelecionado.etapaNumero }} — {{ pedidoSelecionado.etapaTitulo }}</p>
             <p><strong>Entrega Prevista:</strong> {{ formatarData(pedidoSelecionado.prazoEntrega) }}</p>
             <p><strong>Valor Total:</strong> {{ moeda.format(pedidoSelecionado.valor) }}</p>
+            <p><strong>Último Registro:</strong> {{ pedidoSelecionado.notes }}</p>
 
             <div v-if="itensOrcamento.length" class="itens-box">
               <strong>Esquadrias / Itens:</strong>
@@ -911,7 +1324,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- Modal Rápido: Cadastrar Projeto (Cria Orçamento + Aprova para gerar Projeto) -->
+      <!-- Modal Rápido: Cadastrar Projeto -->
       <div v-if="showModal" class="modal-backdrop" @click.self="showModal = false">
         <div class="modal-box">
           <div class="modal-header">
@@ -989,6 +1402,30 @@ onMounted(() => {
   gap: 16px;
 }
 
+.topbar-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #1E293B;
+}
+
+.title-badge {
+  background: #DBEAFE;
+  color: #1D4ED8;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 4px 9px;
+  border-radius: 999px;
+}
+
 .search-box {
   position: relative;
   width: 100%;
@@ -1025,7 +1462,47 @@ onMounted(() => {
 .topbar-actions {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
+}
+
+.btn-outline {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 13px;
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #1E293B;
+  cursor: pointer;
+}
+
+.btn-outline:hover,
+.btn-outline.active {
+  background: #F1F5F9;
+  border-color: #CBD5E1;
+}
+
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  background: #1E3A8A;
+  border: none;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #FFFFFF;
+  cursor: pointer;
+}
+
+.btn-primary:hover {
+  background: #1E40AF;
 }
 
 .icon-btn {
@@ -1080,28 +1557,103 @@ onMounted(() => {
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
 }
 
-/* KPI Grid */
+/* Painel Avançado */
+.advanced-panel {
+  padding: 14px 20px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.advanced-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
+}
+
+.date-input-box {
+  display: flex;
+  align-items: center;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 10px;
+  padding: 0 12px;
+  height: 36px;
+  min-width: 220px;
+}
+
+.date-input-box svg {
+  color: #94A3B8;
+  margin-right: 8px;
+}
+
+.date-input-box input {
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 12px;
+  color: #475569;
+  width: 100%;
+}
+
+.advanced-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: #475569;
+}
+
+.advanced-field input[type='range'] {
+  accent-color: #1E3A8A;
+}
+
+.checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+}
+
+.reset-filter-btn {
+  background: #F1F5F9;
+  border: none;
+  padding: 7px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  cursor: pointer;
+}
+
+/* KPI Grid (6 cards) */
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 20px;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 16px;
 }
 
 .kpi-card {
-  padding: 20px;
+  padding: 18px;
 }
 
 .kpi-top {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 
 .kpi-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1111,28 +1663,31 @@ onMounted(() => {
 .kpi-icon.yellow { background: #FEFCE8; color: #EAB308; }
 .kpi-icon.indigo { background: #EEF2FF; color: #4F46E5; }
 .kpi-icon.emerald { background: #ECFDF5; color: #10B981; }
+.kpi-icon.amber { background: #FEF3C7; color: #F59E0B; }
 
 .pill {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
-  padding: 4px 10px;
+  padding: 3px 9px;
   border-radius: 999px;
 }
 
 .pill.green { background: #ECFDF5; color: #10B981; }
 .pill.green-strong { background: #DCFCE7; color: #16A34A; }
 .pill.neutral { background: #F1F5F9; color: #64748B; }
+.pill.red { background: #FEF2F2; color: #EF4444; }
+.pill.blue { background: #EFF6FF; color: #2563EB; }
 
 .kpi-label {
   margin: 0;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   color: #64748B;
 }
 
 .kpi-value {
   margin: 4px 0 0;
-  font-size: 26px;
+  font-size: 22px;
   font-weight: 700;
   color: #1E293B;
 }
@@ -1187,7 +1742,7 @@ onMounted(() => {
   gap: 6px;
   background: transparent;
   border: none;
-  padding: 6px 12px;
+  padding: 6px 11px;
   font-size: 12px;
   font-weight: 500;
   color: #64748B;
@@ -1232,7 +1787,7 @@ onMounted(() => {
 }
 
 .orders-table th {
-  padding: 13px 20px;
+  padding: 13px 18px;
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
@@ -1242,7 +1797,7 @@ onMounted(() => {
 }
 
 .orders-table td {
-  padding: 15px 20px;
+  padding: 14px 18px;
   font-size: 13px;
   border-bottom: 1px solid #F1F5F9;
   white-space: nowrap;
@@ -1279,7 +1834,7 @@ onMounted(() => {
 
 .client-name {
   display: block;
-  font-weight: 500;
+  font-weight: 600;
   color: #334155;
 }
 
@@ -1289,9 +1844,15 @@ onMounted(() => {
   color: #94A3B8;
 }
 
+.status-cell-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .status-badge {
   display: inline-block;
-  padding: 4px 12px;
+  padding: 4px 11px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 700;
@@ -1303,6 +1864,31 @@ onMounted(() => {
 .status-instalacao { background: #F3E8FF; color: #7E22CE; }
 .status-concluido { background: #DCFCE7; color: #15803D; }
 .status-liberacao { background: #EEF2FF; color: #4F46E5; }
+
+.blocked-pill {
+  background: #FEE2E2;
+  color: #DC2626;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.resp-cell {
+  display: flex;
+  flex-direction: column;
+}
+
+.resp-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #334155;
+}
+
+.resp-date {
+  font-size: 11px;
+  color: #94A3B8;
+}
 
 /* Mini stepper (tabela) */
 .mini-stepper {
@@ -1323,7 +1909,7 @@ onMounted(() => {
 .mini-dot.active { background: #1e3a8a; }
 
 .progress-cell {
-  min-width: 190px;
+  min-width: 175px;
 }
 
 .progress-info {
@@ -1362,18 +1948,20 @@ onMounted(() => {
   text-align: right;
 }
 
-.dots-btn {
-  background: transparent;
-  border: none;
-  color: #94A3B8;
-  padding: 6px;
+.details-btn {
+  background: #EFF6FF;
+  border: 1px solid #DBEAFE;
+  color: #1E3A8A;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 5px 11px;
   border-radius: 8px;
   cursor: pointer;
 }
 
-.dots-btn:hover {
-  background: #F1F5F9;
-  color: #1E293B;
+.details-btn:hover {
+  background: #1E3A8A;
+  color: #FFFFFF;
 }
 
 .empty-row {
@@ -1532,6 +2120,119 @@ onMounted(() => {
 .alerts-all-btn:hover {
   background: #EFF6FF;
   border-color: #93C5FD;
+}
+
+/* Charts Grid */
+.charts-grid {
+  display: grid;
+  grid-template-columns: 1.9fr 1fr;
+  gap: 24px;
+}
+
+.chart-card {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+}
+
+.chart-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.bar-legend {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #64748B;
+}
+
+.legend-box {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+}
+
+.legend-box.navy { background: #1E3A8A; }
+.legend-box.sky { background: #8CC5FC; }
+.legend-box.yellow { background: #EAB308; }
+.legend-box.blue { background: #2563EB; }
+.legend-box.purple { background: #9333EA; }
+.legend-box.green { background: #10B981; }
+
+.bar-chart-wrapper {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+
+.chart-tooltip {
+  position: absolute;
+  top: 0;
+  right: 8px;
+  background: #1E293B;
+  color: #FFFFFF;
+  font-size: 11px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  pointer-events: none;
+}
+
+.bar-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.bar-group {
+  cursor: pointer;
+}
+
+.bar-group:hover rect {
+  opacity: 0.88;
+}
+
+.donut-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+}
+
+.donut-svg {
+  width: 190px;
+  height: 190px;
+}
+
+.donut-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 260px;
+}
+
+.legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 /* Bottom Grid */
@@ -1994,11 +2695,15 @@ onMounted(() => {
 }
 
 /* Responsividade */
-@media (max-width: 1150px) {
+@media (max-width: 1300px) {
   .kpi-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(3, 1fr);
   }
-  .middle-grid {
+}
+
+@media (max-width: 1150px) {
+  .middle-grid,
+  .charts-grid {
     grid-template-columns: 1fr;
   }
   .stepper-track {
@@ -2007,12 +2712,26 @@ onMounted(() => {
 }
 
 @media (max-width: 768px) {
-  .kpi-grid,
+  .kpi-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
   .bottom-grid {
     grid-template-columns: 1fr;
   }
   .stepper-track {
     grid-template-columns: 1fr;
+  }
+  .title-badge {
+    display: none;
+  }
+}
+
+@media print {
+  .topbar-actions,
+  .cta-card,
+  .details-btn,
+  .pagination {
+    display: none !important;
   }
 }
 </style>
